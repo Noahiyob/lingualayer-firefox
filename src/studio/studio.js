@@ -159,7 +159,16 @@ function renderVocabulary() {
 
 function createWordRow(item) {
   const row = document.createElement("div"); row.className = "data-row";
-  const main = document.createElement("div"); main.className = "data-main"; main.innerHTML = `<strong>${escapeHtml(item.word)}</strong><span>${escapeHtml(item.transliteration || "")}</span>`;
+  const main = document.createElement("div");
+  main.className = "data-main";
+
+  const wordLabel = document.createElement("strong");
+  wordLabel.textContent = item.word || "";
+
+  const transliterationLabel = document.createElement("span");
+  transliterationLabel.textContent = item.transliteration || "";
+
+  main.append(wordLabel, transliterationLabel);
   const translation = document.createElement("div"); translation.textContent = item.translation || "–";
   const context = document.createElement("div"); context.className = "data-context"; context.textContent = item.sentence || item.videoTitle || "";
   const controls = document.createElement("div"); controls.className = "data-actions";
@@ -177,7 +186,16 @@ function renderPhrases() {
   if (!filtered.length) return list.append(emptyList("Keine passenden Sätze."));
   for (const item of filtered) {
     const row = document.createElement("div"); row.className = "data-row";
-    const main = document.createElement("div"); main.className = "data-main"; main.innerHTML = `<strong>${escapeHtml(item.phrase)}</strong><span>${escapeHtml(item.videoTitle || item.platform || "")}</span>`;
+    const main = document.createElement("div");
+    main.className = "data-main";
+
+    const phraseLabel = document.createElement("strong");
+    phraseLabel.textContent = item.phrase || "";
+
+    const sourceLabel = document.createElement("span");
+    sourceLabel.textContent = item.videoTitle || item.platform || "";
+
+    main.append(phraseLabel, sourceLabel);
     const translation = document.createElement("div"); translation.textContent = item.translation || "–";
     const context = document.createElement("div"); context.className = "data-context"; context.textContent = item.videoUrl ? `${formatTime(item.videoTime)} · ${item.videoUrl}` : "Textmodus";
     const controls = document.createElement("div"); controls.className = "data-actions";
@@ -240,7 +258,44 @@ function renderReaderWords(sentence) {
 }
 
 async function onReaderWordClick(event) {
-  const button=event.target.closest(".reader-word");if(!button)return;const word=button.dataset.word;const card=document.getElementById("readerWordCard");card.hidden=false;card.innerHTML=`<strong>${escapeHtml(word)}</strong><p>Übersetze …</p><button data-action="save">Speichern</button> <button data-action="speak">🔊</button> <button data-action="ai">AI erklären</button>`;
+  const button = event.target.closest(".reader-word");
+  if (!button) return;
+
+  const word = button.dataset.word;
+  const card = document.getElementById("readerWordCard");
+  card.hidden = false;
+  card.replaceChildren();
+
+  const wordLabel = document.createElement("strong");
+  wordLabel.textContent = word || "";
+
+  const translationStatus = document.createElement("p");
+  translationStatus.textContent = "Übersetze …";
+
+  const saveButton = document.createElement("button");
+  saveButton.type = "button";
+  saveButton.dataset.action = "save";
+  saveButton.textContent = "Speichern";
+
+  const speakButton = document.createElement("button");
+  speakButton.type = "button";
+  speakButton.dataset.action = "speak";
+  speakButton.textContent = "🔊";
+
+  const aiButton = document.createElement("button");
+  aiButton.type = "button";
+  aiButton.dataset.action = "ai";
+  aiButton.textContent = "AI erklären";
+
+  card.append(
+    wordLabel,
+    translationStatus,
+    saveButton,
+    document.createTextNode(" "),
+    speakButton,
+    document.createTextNode(" "),
+    aiButton,
+  );
   const result=await browser.runtime.sendMessage({type:"translate",text:word,sourceLang:settings.targetLanguage,targetLang:settings.nativeLanguage,provider:settings.translationProvider});const translation=result?.ok?result.translation:"";card.querySelector("p").textContent=result?.ok?result.translation:`Fehler: ${result?.error||""}`;
   card.querySelector("[data-action=save]").addEventListener("click",()=>saveTextWord(word,translation,result?.transliteration||""));card.querySelector("[data-action=speak]").addEventListener("click",()=>speak(word,settings.targetLanguage));card.querySelector("[data-action=ai]").addEventListener("click",()=>explainTextWord(word));
 }
@@ -305,8 +360,53 @@ async function clearChat() {
 function renderAnalytics() {
   const totalSeconds=sessions.reduce((sum,item)=>sum+Number(item.activeSeconds||0),0);const lines=sessions.reduce((sum,item)=>sum+Number(item.linesSeen||0),0);const mastered=vocabulary.filter((item)=>Number(item.stage)>=5).length;
   const stats=[[vocabulary.length,"gespeicherte Wörter"],[phrases.length,"gespeicherte Sätze"],[mastered,"beherrschte Wörter"],[formatDuration(totalSeconds),"Video-/Lernzeit"],[lines,"gesehene Zeilen"],[sessions.length,"Sitzungen"]];
-  const root=document.getElementById("summaryStats");root.replaceChildren();for(const [value,label] of stats){const card=document.createElement("div");card.className="summary-card";card.innerHTML=`<strong>${escapeHtml(value)}</strong><span>${escapeHtml(label)}</span>`;root.append(card);}
-  const list=document.getElementById("sessionList");list.replaceChildren();for(const item of sessions.slice(0,50)){const row=document.createElement("div");row.className="session-row";row.innerHTML=`<time>${escapeHtml(new Date(item.startedAt).toLocaleString())}</time><div><strong>${escapeHtml(item.title||item.platform||"Sitzung")}</strong><br><span>${escapeHtml(item.platform||"")} · ${Number(item.linesSeen||0)} Zeilen</span></div><span>${escapeHtml(formatDuration(item.activeSeconds||0))}</span>`;list.append(row);}if(!sessions.length)list.append(emptyList("Noch keine Sitzungen."));
+  const root = document.getElementById("summaryStats");
+  root.replaceChildren();
+
+  for (const [value, label] of stats) {
+    const card = document.createElement("div");
+    card.className = "summary-card";
+
+    const valueNode = document.createElement("strong");
+    valueNode.textContent = String(value);
+
+    const labelNode = document.createElement("span");
+    labelNode.textContent = String(label);
+
+    card.append(valueNode, labelNode);
+    root.append(card);
+  }
+  const list = document.getElementById("sessionList");
+  list.replaceChildren();
+
+  for (const item of sessions.slice(0, 50)) {
+    const row = document.createElement("div");
+    row.className = "session-row";
+
+    const time = document.createElement("time");
+    time.textContent = new Date(item.startedAt).toLocaleString();
+
+    const details = document.createElement("div");
+
+    const title = document.createElement("strong");
+    title.textContent = item.title || item.platform || "Sitzung";
+
+    const metadata = document.createElement("span");
+    metadata.textContent =
+      `${item.platform || ""} · ${Number(item.linesSeen || 0)} Zeilen`;
+
+    details.append(title, document.createElement("br"), metadata);
+
+    const duration = document.createElement("span");
+    duration.textContent = formatDuration(item.activeSeconds || 0);
+
+    row.append(time, details, duration);
+    list.append(row);
+  }
+
+  if (!sessions.length) {
+    list.append(emptyList("Noch keine Sitzungen."));
+  }
 }
 
 function updateDueBadge(){const now=Date.now();const due=[...vocabulary,...phrases].filter((item)=>new Date(item.review?.dueAt||0).getTime()<=now).length;document.getElementById("dueBadge").textContent=String(due);}

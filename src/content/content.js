@@ -432,9 +432,9 @@
   }
 
   function cleanCaptionMarkup(value) {
-    const holder = document.createElement("div");
-    holder.innerHTML = String(value || "").replace(/<br\s*\/?\s*>/gi, "\n");
-    return cleanCaptionText(holder.textContent || "");
+    const markup = String(value || "").replace(/<br\s*\/?\s*>/gi, "\n");
+    const parsed = new DOMParser().parseFromString(markup, "text/html");
+    return cleanCaptionText(parsed.body?.textContent || "");
   }
 
   function cleanCaptionText(value) {
