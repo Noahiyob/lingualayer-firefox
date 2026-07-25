@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LinguaLayer Studio</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div><h1>LinguaLayer</h1><p id="pageStatus">Seite wird geprüft …</p></div>
+    <label class="toggle compact"><input id="enabled" type="checkbox"><span>Aktiv</span></label>
+  </header>
+  <main>
+    <section class="status-card">
+      <strong id="videoTitle">Kein unterstütztes Video erkannt</strong>
+      <span id="transcriptStatus">–</span>
+    </section>
+
+    <section>
+      <label class="field"><span>Übersetzung nach</span><select id="nativeLanguage"></select></label>
+      <label class="toggle"><input id="showOriginal" type="checkbox"><span>Originaluntertitel</span></label>
+      <label class="toggle"><input id="showTranslation" type="checkbox"><span>Übersetzung</span></label>
+      <label class="toggle"><input id="autoPause" type="checkbox"><span>Nach jeder Zeile pausieren</span></label>
+      <label class="toggle"><input id="panelOpen" type="checkbox"><span>Transkriptleiste</span></label>
+    </section>
+
+    <section class="command-grid">
+      <button data-command="previous" title="A">◀ Vorherige</button>
+      <button data-command="replay" title="S">↺ Wiederholen</button>
+      <button data-command="togglePlay" title="Q">▶︎ / Ⅱ</button>
+      <button data-command="next" title="D">Nächste ▶</button>
+      <button data-command="savePhrase" title="R">★ Satz speichern</button>
+      <button data-command="speak" title="G">🔊 Vorlesen</button>
+    </section>
+
+    <section class="stats">
+      <div><strong id="wordCount">0</strong><span>Wörter</span></div>
+      <div><strong id="phraseCount">0</strong><span>Sätze</span></div>
+      <div><strong id="dueCount">0</strong><span>fällig</span></div>
+    </section>
+
+    <div class="footer-actions">
+      <button id="openStudio" class="primary">Lernstudio öffnen</button>
+      <button id="openOptions">Einstellungen</button>
+    </div>
+  </main>
+  <script src="../defaults.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
