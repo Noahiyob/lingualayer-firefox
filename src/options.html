@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>LinguaLayer – Einstellungen</title>
+  <link rel="stylesheet" href="extension.css">
+</head>
+<body>
+  <main>
+    <h1>LinguaLayer</h1>
+    <p>Alle Wörter und Lernstände bleiben lokal im Browser. Es gibt keine Telemetrie.</p>
+    <label>Oberflächensprache
+      <select id="locale">
+        <option value="de">Deutsch</option>
+        <option value="en">English</option>
+      </select>
+    </label>
+    <label><input id="provider" type="checkbox"> Online-Übersetzung bei Wortklick verwenden</label>
+    <button id="save" type="button">Speichern</button>
+    <output id="status" aria-live="polite"></output>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "lingualayer-firefox",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Clean-room Firefox subtitle and language-learning extension.",
+  "license": "MIT",
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "lint": "eslint . && web-ext lint --source-dir=src",
+    "test": "node --test",
+    "build": "node scripts/build.mjs",
+    "dev": "web-ext run --source-dir=src --devtools"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.4",
+    "web-ext": "^10.5.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
