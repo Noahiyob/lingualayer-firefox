@@ -6,9 +6,31 @@
     NOT_WATCH: "NOT_WATCH",
     PLAYER_NOT_FOUND: "PLAYER_NOT_FOUND",
     NO_TRACKS: "NO_TRACKS",
-    FETCH_FAILED: "FETCH_FAILED",
-    EMPTY_CAPTIONS: "EMPTY_CAPTIONS",
+    TRACK_GONE: "TRACK_GONE",
+    TIMEOUT: "TIMEOUT",
+    HTTP_403: "HTTP_403",
+    HTTP_429: "HTTP_429",
+    HTTP_OTHER: "HTTP_OTHER",
+    EMPTY_BODY: "EMPTY_BODY",
+    RESPONSE_TOO_LARGE: "RESPONSE_TOO_LARGE",
+    INVALID_JSON: "INVALID_JSON",
+    NO_CUES: "NO_CUES",
+    STALE_REQUEST: "STALE_REQUEST",
+    URL_REJECTED: "URL_REJECTED",
+    ABORTED: "ABORTED",
+    MAIN_WORLD_UNAVAILABLE: "MAIN_WORLD_UNAVAILABLE",
+    PROVIDER_DISABLED: "PROVIDER_DISABLED",
+    PROVIDER_HTTP_403: "PROVIDER_HTTP_403",
+    PROVIDER_HTTP_429: "PROVIDER_HTTP_429",
+    PROVIDER_HTTP_OTHER: "PROVIDER_HTTP_OTHER",
+    PROVIDER_INVALID_RESPONSE: "PROVIDER_INVALID_RESPONSE",
+    PROVIDER_UNAVAILABLE: "PROVIDER_UNAVAILABLE",
+    ALL_TARGET_SOURCES_FAILED: "ALL_TARGET_SOURCES_FAILED",
+    SEEK_PLAYER_UNAVAILABLE: "SEEK_PLAYER_UNAVAILABLE",
+    SEEK_INVALID_TARGET: "SEEK_INVALID_TARGET",
+    SEEK_FAILED: "SEEK_FAILED",
     PRIVATE_API_UNAVAILABLE: "PRIVATE_API_UNAVAILABLE",
+    TEXT_TRACK_UNAVAILABLE: "TEXT_TRACK_UNAVAILABLE",
     UNSUPPORTED_PAGE: "UNSUPPORTED_PAGE"
   });
 
@@ -18,10 +40,61 @@
     playerFound: false,
     urlVideoId: "",
     responseVideoId: "",
+    mediaId: "",
+    generation: 0,
     adapterState: "booting",
+    isAd: false,
+    ccEnabled: false,
     trackCount: 0,
     activeTrackId: "",
     selectedTrackId: "",
+    dualReady: false,
+
+    windowInnerWidth: 0,
+    dockMode: "closed",
+    measuredWatchWidth: 0,
+    measuredPlayerWidth: 0,
+    measuredPlayerHeight: 0,
+    panelWidth: 0,
+    panelOpen: false,
+    theaterMode: false,
+    fullscreen: false,
+
+    sourceTrackId: "",
+    sourceLanguage: "",
+    sourceFetchStatus: "idle",
+    sourceHttpStatus: 0,
+    sourceBodyBytes: 0,
+    sourceParseStatus: "idle",
+    sourceCueCount: 0,
+    sourceErrorCode: "",
+
+    targetMode: "none",
+    targetTrackId: "",
+    targetLanguage: "",
+    targetFetchStatus: "idle",
+    targetMainWorldStatus: "idle",
+    targetFallbackStatus: "idle",
+    targetHttpStatus: 0,
+    targetBodyBytes: 0,
+    targetParseStatus: "idle",
+    targetCueCount: 0,
+    targetErrorCode: "",
+    potAvailable: false,
+
+    lastSeekStatus: "idle",
+    lastSeekRequestId: "",
+    lastSeekTargetMs: 0,
+    lastSeekErrorCode: "",
+
+    netflixAdapterState: "idle",
+    episodeChanged: false,
+    audioLanguage: "",
+    sourceTrackCount: 0,
+    targetTrackCount: 0,
+    parseFormat: "",
+    segmentCount: 0,
+
     fetchStatus: "idle",
     cueCount: 0,
     errorCode: ""
@@ -29,20 +102,52 @@
 
   function safeDebugPatch(current, patch) {
     const allowed = new Set(Object.keys(initialDebug()));
+    const identifierFields = new Set([
+      "mediaId",
+      "activeTrackId",
+      "selectedTrackId",
+      "sourceTrackId",
+      "targetTrackId"
+    ]);
     const next = { ...current };
     for (const [key, value] of Object.entries(patch || {})) {
       if (!allowed.has(key)) {
         continue;
       }
       if (typeof value === "string") {
-        next[key] = value.slice(0, 96);
+        next[key] = identifierFields.has(key) && value &&
+          !/^id-[a-f0-9]{8}$/.test(value) ?
+          redactIdentifier(value) : value.slice(0, 96);
       } else if (typeof value === "boolean") {
         next[key] = value;
       } else if (typeof value === "number" && Number.isFinite(value)) {
         next[key] = Math.max(0, Math.floor(value));
       }
     }
+    next.dualReady = next.sourceCueCount > 0 && next.targetCueCount > 0;
+    next.cueCount = next.sourceCueCount;
+    next.fetchStatus = next.sourceFetchStatus;
+    if (next.sourceErrorCode) {
+      next.errorCode = next.sourceErrorCode;
+    } else if (next.sourceCueCount === 0 && next.targetErrorCode) {
+      next.errorCode = next.targetErrorCode;
+    } else {
+      next.errorCode = "";
+    }
     return next;
+  }
+
+  function redactIdentifier(value) {
+    const input = String(value || "");
+    if (!input) {
+      return "";
+    }
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < input.length; index += 1) {
+      hash ^= input.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return `id-${(hash >>> 0).toString(16).padStart(8, "0")}`;
   }
 
   function isYouTubeWatch(url) {
@@ -62,6 +167,10 @@
     return new URL(url).searchParams.get("v") || "";
   }
 
+  function isHumanTrack(track) {
+    return Boolean(track) && !["asr", "translated"].includes(String(track.kind || ""));
+  }
+
   function chooseTrack(tracks, selectedId, targetLanguage) {
     if (!Array.isArray(tracks) || tracks.length === 0) {
       return null;
@@ -71,12 +180,11 @@
       return { track: selected, tlang: "" };
     }
     const humanTarget = tracks.find((track) =>
-      track.languageCode === targetLanguage && track.kind !== "asr");
+      track.languageCode === targetLanguage && isHumanTrack(track));
     if (humanTarget) {
       return { track: humanTarget, tlang: "" };
     }
-    const human = tracks.find((track) => track.kind !== "asr");
-    const source = human || tracks[0];
+    const source = tracks.find(isHumanTrack) || tracks[0];
     const tlang = targetLanguage && source.isTranslatable &&
       source.languageCode !== targetLanguage ? targetLanguage : "";
     return { track: source, tlang };
@@ -87,13 +195,32 @@
       return { sourceTrack: null, targetTrack: null };
     }
     const sourceTrack = tracks.find((track) => track.id === sourceId) ||
-      tracks.find((track) => track.kind !== "asr") || tracks[0];
+      tracks.find(isHumanTrack) || tracks[0];
+    if (sourceTrack.languageCode === targetLanguage) {
+      return {
+        sourceTrack,
+        targetTrack: {
+          ...sourceTrack,
+          id: `${sourceTrack.id}:same-language:${targetLanguage}`,
+          role: "target",
+          translationMode: "same-language",
+          sourceTrackId: sourceTrack.id,
+          tlang: ""
+        }
+      };
+    }
     const humanTarget = tracks.find((track) =>
-      track.languageCode === targetLanguage && track.kind !== "asr");
+      track.id !== sourceTrack.id && track.languageCode === targetLanguage &&
+      isHumanTrack(track));
     if (humanTarget) {
       return {
         sourceTrack,
-        targetTrack: { ...humanTarget, translationMode: "track", tlang: "" }
+        targetTrack: {
+          ...humanTarget,
+          role: "target",
+          translationMode: "track",
+          tlang: ""
+        }
       };
     }
     if (sourceTrack.isTranslatable && targetLanguage) {
@@ -103,6 +230,8 @@
           ...sourceTrack,
           id: `${sourceTrack.id}:tlang:${targetLanguage}`,
           languageCode: targetLanguage,
+          role: "target",
+          kind: "translated",
           translationMode: "tlang",
           tlang: targetLanguage,
           sourceTrackId: sourceTrack.id
@@ -114,6 +243,8 @@
       targetTrack: {
         id: `provider:${targetLanguage}`,
         languageCode: targetLanguage,
+        role: "target",
+        kind: "translated",
         translationMode: "provider",
         sourceTrackId: sourceTrack.id
       }
@@ -132,17 +263,19 @@
           bestOverlap = overlap;
         }
       }
-      if (!best) {
+      if (!best && targetCues.length) {
         const midpoint = (sourceCue.startMs + sourceCue.endMs) / 2;
-        best = targetCues.reduce((nearest, cue) => {
+        const nearest = targetCues.reduce((candidate, cue) => {
           const distance = Math.abs(((cue.startMs + cue.endMs) / 2) - midpoint);
-          return !nearest || distance < nearest.distance ? { cue, distance } : nearest;
-        }, null)?.cue || null;
+          return !candidate || distance < candidate.distance ? { cue, distance } : candidate;
+        }, null);
+        const tolerance = Math.max(1500, sourceCue.endMs - sourceCue.startMs);
+        best = nearest?.distance <= tolerance ? nearest.cue : null;
       }
       return {
         sourceCueId: sourceCue.id,
         targetCueId: best?.id || "",
-        text: best?.text || "",
+        text: best?.translatedText || best?.text || best?.originalText || "",
         startMs: sourceCue.startMs,
         endMs: sourceCue.endMs
       };
@@ -175,12 +308,35 @@
       a: "previous-cue",
       s: "repeat-cue",
       d: "next-cue",
-      q: "toggle-auto-pause"
+      q: "toggle-auto-pause",
+      r: "save-phrase"
     })[String(key || "").toLocaleLowerCase()] || "";
   }
 
+  function cueText(cue) {
+    return String(cue?.originalText ?? cue?.text ?? "");
+  }
+
+  function captionRoles(sourceCue, translation, targetMode) {
+    const original = cueText(sourceCue);
+    const target = String(translation?.text || translation?.translatedText ||
+      (targetMode === "same-language" ? original : ""));
+    return {
+      original,
+      target,
+      targetAvailable: Boolean(target)
+    };
+  }
+
+  function readiness(sourceCueCount, targetCueCount) {
+    if (Number(sourceCueCount) <= 0) {
+      return "not-ready";
+    }
+    return Number(targetCueCount) > 0 ? "dual-ready" : "source-ready";
+  }
+
   function activeCueAt(cues, seconds) {
-    const timeMs = Math.max(0, seconds * 1000);
+    const timeMs = Math.max(0, Number(seconds || 0) * 1000);
     return cues.find((cue) => timeMs >= cue.startMs && timeMs < cue.endMs) || null;
   }
 
@@ -210,13 +366,18 @@
     ERROR_CODES,
     initialDebug,
     safeDebugPatch,
+    redactIdentifier,
     isYouTubeWatch,
     videoIdFromUrl,
+    isHumanTrack,
     chooseTrack,
     chooseDualTracks,
     alignTranslations,
     autoPauseTransition,
     shortcutAction,
+    cueText,
+    captionRoles,
+    readiness,
     activeCueAt,
     transitionCaptions
   };

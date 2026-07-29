@@ -35,8 +35,9 @@ test("YouTube tlang is selected before any provider fallback", () => {
 test("identical source and target language still yields two track roles", () => {
   const result = chooseDualTracks([source], "en", "en");
   assert.equal(result.sourceTrack.id, "en");
-  assert.equal(result.targetTrack.id, "en");
-  assert.equal(result.targetTrack.translationMode, "track");
+  assert.notEqual(result.targetTrack.id, result.sourceTrack.id);
+  assert.equal(result.targetTrack.role, "target");
+  assert.equal(result.targetTrack.translationMode, "same-language");
 });
 
 test("translations align by maximum time overlap", () => {

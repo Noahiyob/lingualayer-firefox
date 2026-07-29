@@ -2,7 +2,7 @@
   "use strict";
 
   const DB_NAME = "lingualayer";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
 
   function openDb() {
     return new Promise((resolve, reject) => {
@@ -14,6 +14,11 @@
         }
         if (!db.objectStoreNames.contains("settings")) {
           db.createObjectStore("settings", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("savedItems")) {
+          const saved = db.createObjectStore("savedItems", { keyPath: "id" });
+          saved.createIndex("dueAt", "dueAt", { unique: false });
+          saved.createIndex("kind", "kind", { unique: false });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -71,5 +76,85 @@
     }
   };
 
-  scope.LLStorage = { openDb, sm2, words };
+  const savedItems = {
+    async all() {
+      const ext = scope.browser || scope.chrome;
+      if (ext?.runtime?.sendMessage) {
+        const result = await ext.runtime.sendMessage({ type: "saved-items-all" });
+        return result?.items || [];
+      }
+      return transact("savedItems", "readonly", (store) => store.getAll());
+    },
+    async put(item) {
+      const ext = scope.browser || scope.chrome;
+      if (ext?.runtime?.sendMessage) {
+        const result = await ext.runtime.sendMessage({
+          type: "saved-items-put",
+          item
+        });
+        if (!result?.ok) {
+          throw new Error(result?.errorCode || "STORAGE_FAILED");
+        }
+        return item.id;
+      }
+      return transact("savedItems", "readwrite", (store) => store.put(item));
+    },
+    async remove(id) {
+      const ext = scope.browser || scope.chrome;
+      if (ext?.runtime?.sendMessage) {
+        const result = await ext.runtime.sendMessage({
+          type: "saved-items-remove",
+          id
+        });
+        if (!result?.ok) {
+          throw new Error(result?.errorCode || "STORAGE_FAILED");
+        }
+        return;
+      }
+      return transact("savedItems", "readwrite", (store) => store.delete(id));
+    }
+  };
+
+  const settings = {
+    async get(key) {
+      return transact("settings", "readonly", (store) => store.get(key));
+    },
+    async put(key, value) {
+      return transact("settings", "readwrite", (store) => store.put({ key, value }));
+    }
+  };
+
+  function createSavedItem(input, now = Date.now()) {
+    const term = String(input.term || input.phrase || "").trim();
+    const kind = input.kind === "phrase" ? "phrase" : "word";
+    return {
+      id: String(input.id || `${kind}:${input.sourceLanguage || "und"}:` +
+        `${term.toLocaleLowerCase()}`),
+      kind,
+      term,
+      translation: String(input.translation || ""),
+      transliteration: String(input.transliteration || ""),
+      context: String(input.context || ""),
+      sourceLanguage: String(input.sourceLanguage || ""),
+      targetLanguage: String(input.targetLanguage || ""),
+      tags: Array.isArray(input.tags) ?
+        input.tags.map(String).map((tag) => tag.trim()).filter(Boolean).slice(0, 50) : [],
+      learningStatus: String(input.learningStatus || "new"),
+      createdAt: Number(input.createdAt || now),
+      updatedAt: now,
+      dueAt: Number(input.dueAt || now),
+      repetitions: Number(input.repetitions || 0),
+      intervalDays: Number(input.intervalDays || 0),
+      easeFactor: Number(input.easeFactor || 2.5)
+    };
+  }
+
+  scope.LLStorage = {
+    openDb,
+    sm2,
+    createSavedItem,
+    words,
+    savedItems,
+    settings
+  };
 })(typeof globalThis === "object" ? globalThis : window);

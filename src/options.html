@@ -9,17 +9,25 @@
 <body>
   <main>
     <h1>LinguaLayer</h1>
-    <p>Alle Wörter und Lernstände bleiben lokal im Browser. Es gibt keine Telemetrie.</p>
-    <label>Oberflächensprache
+    <p data-i18n="privacySummary">Alle Wörter und Lernstände bleiben lokal im Browser. Es gibt keine Telemetrie.</p>
+    <label data-i18n-prefix="uiLanguage">Oberflächensprache
       <select id="locale">
         <option value="de">Deutsch</option>
         <option value="en">English</option>
       </select>
     </label>
-    <label><input id="provider" type="checkbox"> Online-Übersetzung bei Wortklick verwenden</label>
-    <button id="save" type="button">Speichern</button>
+    <label><input id="provider" type="checkbox">
+      <span data-i18n="onlineProvider">Online-Übersetzung für Wörter und Subtitle-Fallback verwenden</span>
+    </label>
+    <label data-i18n-prefix="translationProvider">Übersetzungsprovider
+      <select id="provider-name">
+        <option value="google">Google Web Translate</option>
+      </select>
+    </label>
+    <button id="save" data-i18n="save" type="button">Speichern</button>
     <output id="status" aria-live="polite"></output>
   </main>
+  <script src="lib/i18n.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

@@ -8,79 +8,67 @@ context.globalThis = context;
 vm.runInContext(await readFile("src/lib/docking.js", "utf8"), context);
 const docking = context.LLDocking;
 
+function fakeStyle() {
+  const properties = new Map();
+  return {
+    setProperty: (key, value) => properties.set(key, value),
+    removeProperty: (key) => properties.delete(key),
+    getPropertyValue: (key) => properties.get(key) || "",
+    entries: () => [...properties.entries()]
+  };
+}
+
 function fakeRoot() {
   const classes = new Set();
-  const properties = new Map();
   return {
     classList: {
       add: (value) => classes.add(value),
       remove: (value) => classes.delete(value),
       contains: (value) => classes.has(value)
     },
-    style: {
-      setProperty: (key, value) => properties.set(key, value),
-      removeProperty: (key) => properties.delete(key),
-      getPropertyValue: (key) => properties.get(key) || ""
-    }
+    style: fakeStyle()
   };
 }
 
-function fakeStyle() {
-  const properties = new Map();
-  return {
-    setProperty: (key, value) => properties.set(key, value),
-    removeProperty: (key) => properties.delete(key),
-    getPropertyValue: (key) => properties.get(key) || ""
-  };
-}
-
-function fakeNode(name) {
-  const attributes = new Map();
+function fakeNode(name, rect = { left: 0, top: 0, width: 0, height: 0 }) {
+  const attributes = new Set();
   const selectors = new Map();
   return {
     name,
     style: fakeStyle(),
-    selectors,
-    setAttribute: (key, value) => attributes.set(key, value),
+    setAttribute: (key) => attributes.add(key),
     removeAttribute: (key) => attributes.delete(key),
     hasAttribute: (key) => attributes.has(key),
-    querySelector: (selector) => selectors.get(selector) || null
+    querySelector: (selector) => selectors.get(selector) || null,
+    getBoundingClientRect: () => ({
+      ...rect,
+      bottom: rect.top + rect.height
+    }),
+    selectors
   };
 }
 
-function fakeWatchDom({ theater = false } = {}) {
+function fakeWatchDom({ width = 1424, theater = false } = {}) {
   const nodes = {
-    watch: fakeNode("watch"),
+    watch: fakeNode("watch", { left: 0, top: 56, width, height: 900 }),
     columns: fakeNode("columns"),
     primary: fakeNode("primary"),
     secondary: fakeNode("secondary"),
-    playerRoot: fakeNode("player-root"),
-    normalContainer: fakeNode("normal-container"),
-    theaterContainer: fakeNode("theater-container"),
-    inner: fakeNode("inner"),
-    ytdPlayer: fakeNode("ytd-player"),
-    api: fakeNode("api"),
-    player: fakeNode("movie-player")
+    player: fakeNode("movie-player", {
+      left: 0,
+      top: 56,
+      width: Math.min(width, 1000),
+      height: Math.round(Math.min(width, 1000) * 9 / 16)
+    }),
+    header: fakeNode("header", { left: 0, top: 0, width, height: 56 })
   };
   if (theater) {
-    nodes.watch.setAttribute("theater", "");
+    nodes.watch.setAttribute("theater");
   }
-  nodes.player.getBoundingClientRect = () => ({
-    left: 0, top: 48, width: 994, height: 559
-  });
-  const watchSelectors = new Map([
-    ["#columns", nodes.columns],
-    ["#primary", nodes.primary],
-    ["#secondary", nodes.secondary],
-    ["#player", nodes.playerRoot],
-    ["#player-container", nodes.normalContainer],
-    ["#player-theater-container", nodes.theaterContainer],
-    ["#player-container-inner", nodes.inner],
-    ["ytd-player", nodes.ytdPlayer],
-    ["#player-api", nodes.api],
-    ["#movie_player", nodes.player]
-  ]);
-  nodes.watch.querySelector = (selector) => watchSelectors.get(selector) || null;
+  nodes.watch.selectors.set("#columns", nodes.columns);
+  nodes.watch.selectors.set("#primary", nodes.primary);
+  nodes.watch.selectors.set("#secondary", nodes.secondary);
+  nodes.watch.selectors.set("#movie_player", nodes.player);
   const all = Object.values(nodes);
   const document = {
     querySelector(selector) {
@@ -90,18 +78,21 @@ function fakeWatchDom({ theater = false } = {}) {
       if (selector === "#movie_player") {
         return nodes.player;
       }
+      if (selector === "ytd-masthead, #masthead-container") {
+        return nodes.header;
+      }
       return null;
     },
     querySelectorAll(selector) {
       if (selector === "[data-lingualayer-layout]") {
-        return all.filter((node) => node.hasAttribute("data-lingualayer-layout"));
+        return all.filter((node) => node.hasAttribute?.("data-lingualayer-layout"));
       }
       return [];
     }
   };
   const events = [];
   const window = {
-    innerWidth: 1424,
+    innerWidth: width,
     Event: class {
       constructor(type) {
         this.type = type;
@@ -112,153 +103,150 @@ function fakeWatchDom({ theater = false } = {}) {
   return { document, window, nodes, events };
 }
 
-test("open reserves width and close exactly restores native root state", () => {
-  const root = fakeRoot();
-  docking.apply(root, {
-    open: true, watch: true, fullscreen: false, theater: false,
-    viewportWidth: 1424,
-    width: docking.PANEL_WIDTH
+test("docking starts at measured 700px and narrower pages use an overlay", () => {
+  const narrow = docking.layoutState({
+    open: true,
+    watch: true,
+    fullscreen: false,
+    viewportWidth: 1200,
+    measuredWatchWidth: 699
   });
-  assert.equal(root.classList.contains(docking.CLASS_NAME), true);
-  assert.equal(root.style.getPropertyValue(docking.WIDTH_PROPERTY),
-    "clamp(360px, 30vw, 430px)");
-  docking.apply(root, {
-    open: false, watch: true, fullscreen: false, viewportWidth: 1424, width: ""
+  assert.equal(narrow.mode, "overlay");
+  assert.equal(narrow.active, false);
+  assert.equal(narrow.playerWidth, 699);
+
+  const threshold = docking.layoutState({
+    open: true,
+    watch: true,
+    fullscreen: false,
+    viewportWidth: 1200,
+    measuredWatchWidth: 700
   });
-  assert.equal(root.classList.contains(docking.CLASS_NAME), false);
-  assert.equal(root.style.getPropertyValue(docking.WIDTH_PROPERTY), "");
+  assert.equal(threshold.mode, "docked");
+  assert.equal(threshold.panelWidth, 320);
+  assert.equal(threshold.playerWidth, 380);
 });
 
-test("repeated open/close never accumulates layout state", () => {
-  const root = fakeRoot();
-  for (let index = 0; index < 8; index += 1) {
-    docking.apply(root, {
-      open: true, watch: true, fullscreen: false, theater: index % 2 === 0,
-      viewportWidth: 1424,
-      width: docking.PANEL_WIDTH
+test("observed 1218px and 1370px widths reserve a bounded panel and all remaining space", () => {
+  for (const width of [1218, 1370]) {
+    const result = docking.layoutState({
+      open: true,
+      watch: true,
+      fullscreen: false,
+      measuredWatchWidth: width
     });
-    docking.apply(root, {
-      open: false, watch: true, fullscreen: false, viewportWidth: 1424, width: ""
-    });
+    assert.ok(result.panelWidth >= 320 && result.panelWidth <= 430);
+    assert.equal(result.playerWidth + result.panelWidth, width);
+    assert.equal(result.playerHeight, Math.round(result.playerWidth * 9 / 16));
   }
-  assert.equal(root.classList.contains(docking.CLASS_NAME), false);
-  assert.equal(root.style.getPropertyValue(docking.WIDTH_PROPERTY), "");
 });
 
-test("theater remains docked, fullscreen and SPA-away remove reservation", () => {
-  const root = fakeRoot();
-  assert.equal(docking.apply(root, {
-    open: true, watch: true, fullscreen: false, theater: true,
-    viewportWidth: 1424, width: "430px"
-  }), true);
-  assert.equal(docking.apply(root, {
-    open: true, watch: true, fullscreen: true, theater: true,
-    viewportWidth: 1424, width: "430px"
-  }), false);
-  assert.equal(docking.apply(root, {
-    open: true, watch: false, fullscreen: false, theater: false,
-    viewportWidth: 1424, width: "430px"
-  }), false);
-  assert.equal(docking.apply(root, {
-    open: true, watch: true, fullscreen: false, theater: false,
-    viewportWidth: 1424, width: "430px"
-  }), true);
-});
-
-test("panel width is clamped and player uses remaining width with 16:9 height", () => {
-  const dom = fakeWatchDom();
-  const result = docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: false, viewportWidth: 1424
-  });
-  assert.equal(result.panelWidth, 427);
-  assert.equal(result.playerWidth, 997);
-  assert.equal(result.playerHeight, 561);
-  assert.equal(dom.nodes.columns.style.getPropertyValue("width"), "997px");
-  assert.equal(dom.nodes.player.style.getPropertyValue("height"), "561px");
-  assert.equal(dom.nodes.playerRoot.style.getPropertyValue("height"), "561px");
-  assert.equal(dom.nodes.playerRoot.style.getPropertyValue("transform"), "none");
-  assert.deepEqual(dom.events, ["resize"]);
-});
-
-test("large viewports never give the panel more than 430px", () => {
-  const dom = fakeWatchDom();
-  dom.window.innerWidth = 2200;
-  const result = docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: false, viewportWidth: 2200
+test("large viewports cap the panel at 430px", () => {
+  const result = docking.layoutState({
+    open: true,
+    watch: true,
+    fullscreen: false,
+    measuredWatchWidth: 2200
   });
   assert.equal(result.panelWidth, 430);
   assert.equal(result.playerWidth, 1770);
-  assert.equal(dom.nodes.player.style.getPropertyValue("height"), "996px");
 });
 
-test("small viewport keeps native player layout for bottom-sheet panel", () => {
-  const dom = fakeWatchDom();
-  dom.window.innerWidth = 860;
-  const result = docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: false, viewportWidth: 860
+test("one root class and width variable are exactly reversible", () => {
+  const root = fakeRoot();
+  docking.apply(root, {
+    open: true,
+    watch: true,
+    fullscreen: false,
+    measuredWatchWidth: 1424
   });
-  assert.equal(result.active, false);
-  assert.equal(result.small, true);
-  assert.equal(dom.nodes.player.style.getPropertyValue("width"), "");
+  assert.equal(root.classList.contains(docking.CLASS_NAME), true);
+  assert.equal(root.style.getPropertyValue(docking.WIDTH_PROPERTY), "427px");
+  docking.apply(root, {
+    open: false,
+    watch: true,
+    fullscreen: false,
+    measuredWatchWidth: 1424
+  });
+  assert.equal(root.classList.contains(docking.CLASS_NAME), false);
+  assert.equal(root.style.getPropertyValue(docking.WIDTH_PROPERTY), "");
 });
 
-test("closing and fullscreen remove every managed player style", () => {
+test("repeated open and close does not accumulate root or player inline styles", () => {
+  const root = fakeRoot();
   const dom = fakeWatchDom();
-  docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: false, viewportWidth: 1424
-  });
-  assert.equal(dom.nodes.player.style.getPropertyValue("width"), "997px");
-  docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: false, watch: true, fullscreen: false, viewportWidth: 1424
-  });
-  assert.equal(dom.nodes.player.style.getPropertyValue("width"), "");
-  assert.equal(dom.nodes.player.style.getPropertyValue("height"), "");
-  docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: false, viewportWidth: 1424
-  });
-  docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: true, viewportWidth: 1424
-  });
-  assert.equal(dom.nodes.player.style.getPropertyValue("width"), "");
-});
-
-test("repeated open and close keeps the same dimensions without accumulation", () => {
-  const dom = fakeWatchDom();
-  for (let index = 0; index < 5; index += 1) {
-    const result = docking.applyYouTubeLayout(dom.document, dom.window, {
-      open: true, watch: true, fullscreen: false, viewportWidth: 1424
+  for (let index = 0; index < 8; index += 1) {
+    docking.apply(root, {
+      open: true,
+      watch: true,
+      fullscreen: false,
+      measuredWatchWidth: 1424
     });
-    assert.equal(result.playerWidth, 997);
-    assert.equal(dom.nodes.player.style.getPropertyValue("height"), "561px");
     docking.applyYouTubeLayout(dom.document, dom.window, {
-      open: false, watch: true, fullscreen: false, viewportWidth: 1424
+      open: true,
+      watch: true,
+      fullscreen: false,
+      measuredWatchWidth: 1424
     });
-    assert.equal(dom.nodes.player.style.getPropertyValue("height"), "");
+    docking.apply(root, {
+      open: false,
+      watch: true,
+      fullscreen: false,
+      measuredWatchWidth: 1424
+    });
+  }
+  assert.equal(root.classList.contains(docking.CLASS_NAME), false);
+  assert.equal(root.style.entries().length, 0);
+  assert.equal(dom.nodes.player.style.entries().length, 0);
+  assert.equal(dom.nodes.primary.style.entries().length, 0);
+});
+
+test("normal and theater measurement use actual watch/player/header geometry", () => {
+  for (const theater of [false, true]) {
+    const dom = fakeWatchDom({ width: 1370, theater });
+    const result = docking.applyYouTubeLayout(dom.document, dom.window, {
+      open: true,
+      watch: true,
+      fullscreen: false,
+      measuredWatchWidth: 1370
+    });
+    assert.equal(result.theater, theater);
+    assert.equal(result.measuredWatchWidth, 1370);
+    assert.equal(result.measuredPlayerWidth, 1000);
+    assert.equal(result.measuredPlayerHeight, 563);
+    assert.equal(result.headerHeight, 56);
+    assert.equal(result.playerWidth, 959);
+    assert.equal(result.playerHeight, 539);
+    assert.deepEqual(dom.events, ["resize"]);
   }
 });
 
-test("theater mode sizes the theater player container, not a stale outer height", () => {
-  const dom = fakeWatchDom({ theater: true });
-  const result = docking.applyYouTubeLayout(dom.document, dom.window, {
-    open: true, watch: true, fullscreen: false, viewportWidth: 1424
-  });
-  assert.equal(result.theater, true);
-  assert.equal(dom.nodes.theaterContainer.style.getPropertyValue("width"), "997px");
-  assert.equal(dom.nodes.theaterContainer.style.getPropertyValue("height"), "561px");
-  assert.equal(dom.nodes.player.style.getPropertyValue("height"), "561px");
+test("fullscreen and SPA-away reserve no panel space", () => {
+  for (const state of [
+    { open: true, watch: true, fullscreen: true },
+    { open: true, watch: false, fullscreen: false }
+  ]) {
+    const result = docking.layoutState({
+      ...state,
+      measuredWatchWidth: 1424
+    });
+    assert.equal(result.active, false);
+    assert.equal(result.panelWidth, 0);
+    assert.equal(result.playerWidth, 1424);
+  }
 });
 
-test("overlay positioning reads the active player rectangle", () => {
-  const dom = fakeWatchDom();
+test("player rectangle and panel follow use local geometry and local scrolling", () => {
+  const dom = fakeWatchDom({ width: 1218 });
   assert.deepEqual(JSON.parse(JSON.stringify(docking.playerRect(dom.document))), {
-    left: 0, top: 48, width: 994, height: 559
+    left: 0,
+    top: 56,
+    width: 1000,
+    height: 563
   });
-});
-
-test("panel follow changes only panel scroll, never page scroll", () => {
-  const page = { scrollTop: 640 };
+  const page = { scrollY: 640 };
   const panel = { scrollTop: 0, clientHeight: 300 };
   docking.keepVisible(panel, { offsetTop: 500, offsetHeight: 50 });
   assert.equal(panel.scrollTop, 250);
-  assert.equal(page.scrollTop, 640);
+  assert.equal(page.scrollY, 640);
 });

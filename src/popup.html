@@ -9,9 +9,13 @@
 <body>
   <main>
     <h1>LinguaLayer</h1>
-    <p>Öffne eine normale YouTube-Watch-Seite oder einen Netflix-Titel. Das Panel erscheint automatisch.</p>
-    <button id="options" type="button">Einstellungen</button>
+    <button id="workspace" data-i18n="localMedia" type="button">Lokale Medien</button>
+    <button id="reader" data-i18n="selectionReader"
+      type="button">Auswahl im Reader</button>
+    <button id="options" data-i18n="settings" type="button">Einstellungen</button>
+    <output id="status" aria-live="polite"></output>
   </main>
+  <script src="lib/i18n.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

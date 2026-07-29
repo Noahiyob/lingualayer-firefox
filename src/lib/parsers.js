@@ -84,12 +84,14 @@
   }
 
   function timestampMs(value) {
-    const match = String(value).trim().match(/^(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})$/);
+    const match = String(value).trim()
+      .match(/^(?:(\d+):)?(\d{2}):(\d{2})(?:[.,](\d{1,3}))?$/);
     if (!match) {
       return NaN;
     }
+    const fraction = String(match[4] || "").padEnd(3, "0");
     return ((Number(match[1] || 0) * 3600 + Number(match[2]) * 60 +
-      Number(match[3])) * 1000) + Number(match[4]);
+      Number(match[3])) * 1000) + Number(fraction || 0);
   }
 
   function parseVtt(input) {
@@ -113,6 +115,175 @@
       }
     }
     return cues;
+  }
+
+  function ttmlTimeMs(value, timing = {}) {
+    const input = String(value || "").trim();
+    if (!input) {
+      return NaN;
+    }
+    const clock = input.match(/^(\d+):(\d{2}):(\d{2})(?:[.,](\d+))?$/);
+    if (clock) {
+      return ((Number(clock[1]) * 3600 + Number(clock[2]) * 60 +
+        Number(clock[3])) * 1000) +
+        Number(`0.${clock[4] || "0"}`) * 1000;
+    }
+    const frameClock = input.match(/^(\d+):(\d{2}):(\d{2}):(\d+)(?:\.(\d+))?$/);
+    if (frameClock) {
+      const frameRate = Number(timing.frameRate || 30);
+      const subFrameRate = Number(timing.subFrameRate || 1);
+      const seconds = Number(frameClock[1]) * 3600 + Number(frameClock[2]) * 60 +
+        Number(frameClock[3]) + Number(frameClock[4]) / frameRate +
+        Number(frameClock[5] || 0) / (frameRate * subFrameRate);
+      return seconds * 1000;
+    }
+    const offset = input.match(/^(\d+(?:\.\d+)?)(h|m|s|ms|f|t)$/);
+    if (!offset) {
+      return NaN;
+    }
+    const amount = Number(offset[1]);
+    const unit = offset[2];
+    if (unit === "h") {
+      return amount * 3600000;
+    }
+    if (unit === "m") {
+      return amount * 60000;
+    }
+    if (unit === "s") {
+      return amount * 1000;
+    }
+    if (unit === "ms") {
+      return amount;
+    }
+    if (unit === "f") {
+      return (amount / Number(timing.frameRate || 30)) * 1000;
+    }
+    return (amount / Number(timing.tickRate || 1)) * 1000;
+  }
+
+  function attributeByLocalName(node, name) {
+    if (!node?.attributes) {
+      return "";
+    }
+    for (const attribute of Array.from(node.attributes)) {
+      if (attribute.localName === name || attribute.name === name ||
+        attribute.name.endsWith(`:${name}`)) {
+        return attribute.value || "";
+      }
+    }
+    return "";
+  }
+
+  function inheritedOffset(node, timing) {
+    let offset = 0;
+    let current = node?.parentElement || node?.parentNode;
+    while (current?.getAttribute) {
+      const begin = current.getAttribute("begin");
+      const parsed = ttmlTimeMs(begin, timing);
+      if (Number.isFinite(parsed)) {
+        offset += parsed;
+      }
+      current = current.parentElement || current.parentNode;
+    }
+    return offset;
+  }
+
+  function ttmlNodeText(node) {
+    if (!node) {
+      return "";
+    }
+    if (node.nodeType === 3 || node.nodeType === 4) {
+      return node.nodeValue || "";
+    }
+    if (String(node.localName || node.nodeName || "").toLocaleLowerCase() === "br") {
+      return " ";
+    }
+    return Array.from(node.childNodes || []).map(ttmlNodeText).join("");
+  }
+
+  function parseTtml(input, Parser = scope.DOMParser) {
+    if (typeof Parser !== "function") {
+      const error = new Error("XML_PARSER_UNAVAILABLE");
+      error.code = "XML_PARSER_UNAVAILABLE";
+      throw error;
+    }
+    const documentRef = new Parser().parseFromString(String(input || ""), "application/xml");
+    if (!documentRef?.documentElement ||
+      documentRef.getElementsByTagName("parsererror").length) {
+      const error = new Error("INVALID_XML");
+      error.code = "INVALID_XML";
+      throw error;
+    }
+    const root = documentRef.documentElement;
+    const baseFrameRate = Number(attributeByLocalName(root, "frameRate") || 30);
+    const multiplier = attributeByLocalName(root, "frameRateMultiplier")
+      .split(/\s+/).map(Number);
+    const frameRate = multiplier.length === 2 && multiplier[1] ?
+      baseFrameRate * multiplier[0] / multiplier[1] : baseFrameRate;
+    const timing = {
+      frameRate,
+      subFrameRate: Number(attributeByLocalName(root, "subFrameRate") || 1),
+      tickRate: Number(attributeByLocalName(root, "tickRate") || frameRate)
+    };
+    const paragraphs = Array.from(documentRef.getElementsByTagNameNS?.("*", "p") || []);
+    const fallbackParagraphs = paragraphs.length ?
+      paragraphs : Array.from(documentRef.getElementsByTagName("p"));
+    const cues = [];
+    for (const paragraph of fallbackParagraphs) {
+      const parentOffset = inheritedOffset(paragraph, timing);
+      const relativeStart = ttmlTimeMs(paragraph.getAttribute("begin"), timing);
+      const relativeEnd = ttmlTimeMs(paragraph.getAttribute("end"), timing);
+      const duration = ttmlTimeMs(paragraph.getAttribute("dur"), timing);
+      const startMs = parentOffset + (Number.isFinite(relativeStart) ? relativeStart : 0);
+      const endMs = Number.isFinite(relativeEnd) ? parentOffset + relativeEnd :
+        (Number.isFinite(duration) ? startMs + duration : NaN);
+      const text = cleanText(ttmlNodeText(paragraph));
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) &&
+        endMs > startMs && text) {
+        cues.push({
+          id: `cue-${cues.length}`,
+          startMs: Math.round(startMs),
+          endMs: Math.round(endMs),
+          text,
+          confidence: 1
+        });
+      }
+    }
+    return cues;
+  }
+
+  function mergeCueSegments(segments) {
+    const flattened = segments.flatMap((segment) => Array.isArray(segment) ? segment : []);
+    flattened.sort((left, right) => left.startMs - right.startMs ||
+      left.endMs - right.endMs);
+    const merged = [];
+    const exact = new Set();
+    for (const cue of flattened) {
+      const text = cleanText(cue.originalText ?? cue.text ?? "");
+      if (!text || !Number.isFinite(cue.startMs) || !Number.isFinite(cue.endMs) ||
+        cue.endMs <= cue.startMs) {
+        continue;
+      }
+      const key = `${Math.round(cue.startMs)}|${Math.round(cue.endMs)}|${text}`;
+      if (exact.has(key)) {
+        continue;
+      }
+      exact.add(key);
+      const previous = merged.at(-1);
+      if (previous && previous.text === text &&
+        cue.startMs <= previous.endMs + 50) {
+        previous.endMs = Math.max(previous.endMs, Math.round(cue.endMs));
+        continue;
+      }
+      merged.push({
+        ...cue,
+        id: `cue-${merged.length}`,
+        startMs: Math.round(cue.startMs),
+        endMs: Math.round(cue.endMs),
+        text
+      });
+    }
+    return merged;
   }
 
   function toSrt(cues) {
@@ -143,6 +314,15 @@
   }
 
   scope.LLParsers = {
-    cleanText, parseJson3, parseVtt, stableAsrCues, toSrt, toVtt, tableExport
+    cleanText,
+    parseJson3,
+    parseVtt,
+    parseTtml,
+    ttmlTimeMs,
+    mergeCueSegments,
+    stableAsrCues,
+    toSrt,
+    toVtt,
+    tableExport
   };
 })(typeof globalThis === "object" ? globalThis : window);

@@ -6,7 +6,7 @@ review scheduling and settings locally.
 
 ## Development
 
-Requirements: Node.js 20+ and Firefox 128+.
+Requirements: Node.js 20+ and Firefox 142+.
 
 ```sh
 npm install
@@ -16,13 +16,16 @@ npm test
 npm run build
 ```
 
-For an interactive Firefox run:
+For an interactive Firefox run use the repository script:
 
 ```sh
-npx web-ext run --source-dir=src \
-  --firefox=/Applications/Firefox.app/Contents/MacOS/firefox \
-  --start-url='https://www.youtube.com/watch?v=vvlhIv_nMwg'
+npm run dev
 ```
+
+The detailed live checks are in
+[`docs/MANUAL_YOUTUBE_RUNTIME_TEST.md`](docs/MANUAL_YOUTUBE_RUNTIME_TEST.md)
+and
+[`docs/MANUAL_PLATFORM_RUNTIME_TEST.md`](docs/MANUAL_PLATFORM_RUNTIME_TEST.md).
 
 ## Architecture
 
@@ -31,12 +34,15 @@ npx web-ext run --source-dir=src \
   is not injected with a page `<script>` tag and therefore does not depend on
   YouTube's CSP.
 - `content.js` stays in Firefox's isolated world. It owns the closed Shadow DOM,
-  IndexedDB data and the safe diagnostic view.
+  panel/overlay state and the safe diagnostic view.
 - The worlds pair through a random per-document DOM event channel. Event bodies
   are JSON strings so Firefox does not expose cross-compartment objects.
-- `background.js` provides a host-permission fallback for caption requests,
-  optional word translation, downloads and explicitly requested AnkiConnect
-  calls.
+- `background.js` provides the exact-URL host-permission fallback for caption
+  requests, an optional translation provider, shared local saved items,
+  downloads and explicitly requested AnkiConnect calls.
+- `lib/platform.js`, `lib/translation.js` and `lib/player-controller.js`
+  contain the neutral Track/Cue model and shared controllers. Platform
+  boundaries are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 Caption request URLs are held only for the duration of a fetch. They, their
 signatures, tokens and subtitle text are never written to logs or diagnostics.
@@ -54,17 +60,22 @@ A successful run should progress approximately as follows:
   "playerFound": true,
   "urlVideoId": "vvlhIv_nMwg",
   "responseVideoId": "vvlhIv_nMwg",
-  "adapterState": "ready",
-  "trackCount": 1,
-  "activeTrackId": "(non-secret track identifier)",
-  "selectedTrackId": "(non-secret track identifier)",
-  "fetchStatus": "success",
-  "cueCount": 1,
-  "errorCode": ""
+  "adapterState": "tracks-ready",
+  "generation": 1,
+  "sourceFetchStatus": "success",
+  "sourceParseStatus": "success",
+  "sourceCueCount": 42,
+  "targetMode": "tlang",
+  "targetFetchStatus": "success",
+  "targetParseStatus": "success",
+  "targetCueCount": 42,
+  "dualReady": true
 }
 ```
 
-`trackCount` and `cueCount` vary by video. No URL or caption text is shown.
+Cue counts vary by video. Track identifiers are short hashes. No URL,
+signature, proof value or caption text is shown. Source readiness requires
+`sourceCueCount > 0`; dual readiness requires `targetCueCount > 0`.
 When YouTube CC is off, cues remain cached but the overlay disappears and
 YouTube's native captions are not hidden. Turning CC back on reuses those cues.
 Changing the native YouTube caption track selects and fetches that track.
@@ -77,9 +88,9 @@ bottom sheet. `A`, `S`, and `D` seek to the previous, current, and next cue.
 `Q` toggles auto-pause; YouTube's `C`, `T`, `F`, `K`, `J`, `L`, and `M`
 shortcuts are untouched.
 
-The real acceptance check must also cover SPA navigation, seeking, playback
-rate, theater/fullscreen, the native CC button and the `C` shortcut. Ads,
-Shorts, previews and the miniplayer are intentionally ignored.
+The real acceptance check also covers SPA navigation, seeking, theater and
+fullscreen, the native CC button, ads and native YouTube shortcuts. Shorts,
+previews and the miniplayer are not treated as normal learning sessions.
 
 ## Current scope and runtime-dependent behavior
 
@@ -92,10 +103,13 @@ Implemented:
   and stable two-line video captions;
 - CC source-of-truth synchronization and safe native-caption fallback;
 - transcript, track/target selectors, word clicks, translation, TTS,
-  IndexedDB, SM-2, backup/restore, CSV/TSV/SRT/WebVTT and AnkiConnect;
+  shared local storage, SM-2, backup/restore, CSV/TSV/SRT/WebVTT and
+  AnkiConnect;
 - Netflix browser `TextTrack` access, episode/track refresh, dual display with
-  uploaded SRT/WebVTT, plus a clear fallback message when Netflix exposes no
-  accessible official text track.
+  uploaded SRT/WebVTT/TTML, plus a clear fallback when Firefox exposes no
+  accessible official text track;
+- best-effort Generic HTML5 native tracks plus uploads;
+- a local-media workspace and an explicit text/website Reader workflow.
 
 Netflix does not provide a stable public player API. Official tracks can only
 be used when Firefox exposes them through `HTMLMediaElement.textTracks`;

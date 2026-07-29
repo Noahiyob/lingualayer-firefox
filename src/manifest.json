@@ -6,7 +6,8 @@
   "default_locale": "en",
   "permissions": [
     "storage",
-    "downloads"
+    "downloads",
+    "activeTab"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
@@ -17,7 +18,7 @@
     "http://127.0.0.1/*"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": ["lib/caption-fetch.js", "background.js"]
   },
   "action": {
     "default_title": "LinguaLayer",
@@ -30,25 +31,35 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.youtube.com/*",
-        "https://m.youtube.com/*",
-        "https://www.netflix.com/*"
+        "http://*/*",
+        "https://*/*"
       ],
-      "js": ["lib/player-state.js", "main-adapter.js"],
+      "js": [
+        "lib/platform.js",
+        "lib/adapters.js",
+        "lib/caption-fetch.js",
+        "lib/player-state.js",
+        "lib/player-controller.js",
+        "main-adapter.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
       "matches": [
-        "https://www.youtube.com/*",
-        "https://m.youtube.com/*",
-        "https://www.netflix.com/*"
+        "http://*/*",
+        "https://*/*"
       ],
       "js": [
         "lib/core.js",
         "lib/docking.js",
         "lib/parsers.js",
         "lib/storage.js",
+        "lib/platform.js",
+        "lib/adapters.js",
+        "lib/translation.js",
+        "lib/player-controller.js",
+        "lib/i18n.js",
         "content.js"
       ],
       "run_at": "document_start"
@@ -63,7 +74,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "lingualayer@local.invalid",
-      "strict_min_version": "128.0",
+      "strict_min_version": "142.0",
       "data_collection_permissions": {
         "required": ["none"],
         "optional": ["websiteContent"]

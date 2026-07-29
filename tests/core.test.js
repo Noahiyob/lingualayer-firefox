@@ -6,7 +6,7 @@ import vm from "node:vm";
 const context = vm.createContext({ URL, globalThis: {} });
 context.globalThis = context;
 vm.runInContext(await readFile("src/lib/core.js", "utf8"), context);
-const { transitionCaptions } = context.LLCore;
+const { transitionCaptions, initialDebug, safeDebugPatch } = context.LLCore;
 
 const ready = () => ({
   enabled: true,
@@ -53,4 +53,23 @@ test("load failure always restores native captions", () => {
   assert.equal(failed.state.overlayVisible, false);
   assert.equal(failed.state.nativeHidden, false);
   assert.equal(failed.state.fetchFailed, true);
+});
+
+test("diagnostic export allowlist redacts identifiers and rejects sensitive fields", () => {
+  const patched = safeDebugPatch(initialDebug(), {
+    sourceTrackId: "raw-track-id",
+    targetTrackId: "another-track-id",
+    mediaId: "private-episode-id",
+    captionUrl: "https://www.youtube.com/api/timedtext?sig=secret",
+    pot: "secret-proof",
+    subtitleText: "private subtitle",
+    sourceCueCount: 4
+  });
+  assert.match(patched.sourceTrackId, /^id-[a-f0-9]{8}$/);
+  assert.match(patched.targetTrackId, /^id-[a-f0-9]{8}$/);
+  assert.match(patched.mediaId, /^id-[a-f0-9]{8}$/);
+  assert.equal("captionUrl" in patched, false);
+  assert.equal("pot" in patched, false);
+  assert.equal("subtitleText" in patched, false);
+  assert.equal(patched.sourceCueCount, 4);
 });
