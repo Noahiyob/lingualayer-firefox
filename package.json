@@ -1,0 +1,19 @@
+{
+  "name": "lingualayer-firefox",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local-first dual subtitles and language learning tools for Firefox.",
+  "scripts": {
+    "dev": "web-ext run --source-dir=src --devtools",
+    "check": "node scripts/check.mjs",
+    "lint": "web-ext lint --source-dir=src",
+    "test": "node --test",
+    "build": "web-ext build --source-dir=src --artifacts-dir=dist --overwrite-dest"
+  },
+  "devDependencies": {
+    "web-ext": "^8.7.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "manifest_version": 3,
+  "name": "LinguaLayer",
+  "version": "1.0.0",
+  "description": "Dual subtitles, transcript navigation, vocabulary and local review for YouTube and Netflix.",
+  "default_locale": "en",
+  "icons": {
+    "48": "icons/icon48.png",
+    "96": "icons/icon96.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "LinguaLayer",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "48": "icons/icon48.png",
+      "96": "icons/icon96.png"
+    }
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "scripts": [
+      "defaults.js",
+      "lib/core.js",
+      "lib/product.js",
+      "lib/repository.js",
+      "background.js"
+    ]
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.netflix.com/*",
+    "https://api.mymemory.translated.net/*"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1:8765/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://www.youtube.com/*",
+        "*://youtube.com/*",
+        "*://www.netflix.com/watch/*"
+      ],
+      "js": [
+        "defaults.js",
+        "lib/core.js",
+        "lib/youtube.js",
+        "lib/netflix.js",
+        "lib/product.js",
+        "content/content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "page/page-bridge.js",
+        "content/content.css"
+      ],
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://*.netflix.com/*"
+      ]
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "lingualayer-v2@noah.local",
+      "strict_min_version": "128.0"
+    }
+  }
+}

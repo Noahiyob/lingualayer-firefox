@@ -1,0 +1,30 @@
+:root {
+  color-scheme: dark light;
+  font-family: Inter, system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  min-width: 320px;
+  background: #111722;
+  color: #f8fafc;
+}
+main { padding: 16px; }
+h1 { margin: 0 0 14px; font-size: 20px; }
+label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 11px 0;
+}
+select, button {
+  font: inherit;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 8px;
+  background: rgba(255,255,255,.08);
+  color: inherit;
+  padding: 7px 9px;
+}
+.actions { display: flex; gap: 8px; margin-top: 16px; }
+.actions button { flex: 1; cursor: pointer; }
+#status { min-height: 18px; color: #9fc2ff; }

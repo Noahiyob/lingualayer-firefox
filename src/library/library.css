@@ -1,0 +1,51 @@
+:root {
+  color-scheme: dark light;
+  font-family: Inter, system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: #0f1520;
+  color: #f8fafc;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 20px;
+  background: rgba(15,21,32,.97);
+  border-bottom: 1px solid rgba(255,255,255,.14);
+}
+h1 { margin: 0; }
+header p { color: #a9b4c7; }
+.header-actions, nav, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+button, .import {
+  font: inherit;
+  color: inherit;
+  background: rgba(255,255,255,.08);
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.import input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+main { max-width: 1000px; margin: 0 auto; padding: 20px; }
+nav { margin-bottom: 16px; }
+nav button.active { background: rgba(126,182,255,.24); }
+.item {
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 12px;
+  padding: 14px;
+  margin: 10px 0;
+  background: rgba(255,255,255,.035);
+}
+.item h2 { margin: 0 0 5px; font-size: 18px; }
+.meta { color: #a9b4c7; font-size: 13px; }
+.context { color: #cbd5e1; }
