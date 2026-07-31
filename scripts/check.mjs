@@ -1,10 +1,29 @@
 import { readFile, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const src = new URL("../src/", import.meta.url);
-const required = ["manifest.json", "main-adapter.js", "content.js", "background.js"];
+const packageJson = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+const expectedDevScripts = {
+  dev: "web-ext run --source-dir=src --no-reload",
+  "dev:watch": "web-ext run --source-dir=src",
+  "dev:debug": "web-ext run --source-dir=src --devtools --no-reload"
+};
+for (const [name, command] of Object.entries(expectedDevScripts)) {
+  if (packageJson.scripts?.[name] !== command) {
+    throw new Error(`Unexpected ${name} script`);
+  }
+}
+const required = [
+  "manifest.json",
+  "minimal/content.js",
+  "minimal/page.js",
+  "minimal/youtube-parser.js",
+  "minimal/storage.js",
+  "minimal/ui.js",
+  "minimal/youtube.css"
+];
 for (const file of required) {
   await readFile(new URL(file, src));
 }
@@ -12,9 +31,44 @@ const manifest = JSON.parse(await readFile(new URL("manifest.json", src), "utf8"
 if (manifest.manifest_version !== 3) {
   throw new Error("Manifest must be MV3");
 }
-const worlds = manifest.content_scripts.map((entry) => entry.world || "ISOLATED");
-if (!worlds.includes("MAIN") || !worlds.includes("ISOLATED")) {
-  throw new Error("Both MAIN and ISOLATED content scripts are required");
+if (manifest.content_scripts.length !== 1) {
+  throw new Error("Minimal runtime requires exactly one content script entry");
+}
+if (JSON.stringify(manifest.permissions) !== JSON.stringify(["storage"])) {
+  throw new Error("Minimal runtime requires only the storage permission");
+}
+const runtimeEntry = manifest.content_scripts[0];
+const expectedScripts = [
+  "minimal/youtube-parser.js",
+  "minimal/storage.js",
+  "minimal/ui.js",
+  "minimal/content.js"
+];
+if (JSON.stringify(runtimeEntry.js) !== JSON.stringify(expectedScripts) ||
+  (runtimeEntry.world && runtimeEntry.world !== "ISOLATED")) {
+  throw new Error("Manifest must reference only the isolated minimal runtime");
+}
+if (JSON.stringify(runtimeEntry.css) !==
+  JSON.stringify(["minimal/youtube.css"])) {
+  throw new Error("Manifest must reference only the minimal YouTube stylesheet");
+}
+const accessible = manifest.web_accessible_resources?.flatMap((entry) =>
+  entry.resources || []) || [];
+if (!accessible.includes("minimal/page.js") ||
+  !accessible.includes("minimal/youtube-parser.js")) {
+  throw new Error("Injected minimal page resources must be web-accessible");
+}
+const manifestText = JSON.stringify(manifest);
+for (const legacy of [
+  "main-adapter.js",
+  "lib/adapters.js",
+  "lib/player-state.js",
+  "lib/youtube-runtime.js",
+  "background.js"
+]) {
+  if (manifestText.includes(legacy)) {
+    throw new Error(`Legacy runtime is still referenced: ${legacy}`);
+  }
 }
 const forbidden = [
   /language-reactor/i,
@@ -35,7 +89,24 @@ async function files(dir) {
   }
   return result;
 }
-for (const file of await files(fileURLToPath(new URL("src", root)))) {
+const sourceRoot = fileURLToPath(new URL("src", root));
+const sourceFiles = await files(sourceRoot);
+const allowedSourceFiles = new Set([
+  "_locales/de/messages.json",
+  "_locales/en/messages.json",
+  "manifest.json",
+  "minimal/content.js",
+  "minimal/page.js",
+  "minimal/storage.js",
+  "minimal/ui.js",
+  "minimal/youtube-parser.js",
+  "minimal/youtube.css"
+]);
+for (const file of sourceFiles) {
+  const path = relative(sourceRoot, file);
+  if (!allowedSourceFiles.has(path)) {
+    throw new Error(`Unexpected source file outside minimal runtime: ${path}`);
+  }
   const text = await readFile(file, "utf8");
   for (const rule of forbidden) {
     if (rule.test(text)) {

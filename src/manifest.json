@@ -4,73 +4,36 @@
   "version": "1.0.0",
   "description": "__MSG_extensionDescription__",
   "default_locale": "en",
-  "permissions": [
-    "storage",
-    "downloads",
-    "activeTab"
-  ],
-  "host_permissions": [
-    "https://www.youtube.com/*",
-    "https://m.youtube.com/*",
-    "https://www.netflix.com/*",
-    "https://*.netflix.com/*",
-    "https://translate.googleapis.com/*",
-    "http://127.0.0.1/*"
-  ],
-  "background": {
-    "scripts": ["lib/caption-fetch.js", "background.js"]
-  },
-  "action": {
-    "default_title": "LinguaLayer",
-    "default_popup": "popup.html"
-  },
-  "options_ui": {
-    "page": "options.html",
-    "open_in_tab": true
-  },
+  "permissions": ["storage"],
   "content_scripts": [
     {
       "matches": [
-        "http://*/*",
-        "https://*/*"
+        "https://www.youtube.com/watch*",
+        "https://m.youtube.com/watch*"
       ],
       "js": [
-        "lib/platform.js",
-        "lib/adapters.js",
-        "lib/caption-fetch.js",
-        "lib/player-state.js",
-        "lib/player-controller.js",
-        "main-adapter.js"
+        "minimal/youtube-parser.js",
+        "minimal/storage.js",
+        "minimal/ui.js",
+        "minimal/content.js"
       ],
+      "css": ["minimal/youtube.css"],
       "run_at": "document_start",
-      "world": "MAIN"
-    },
-    {
-      "matches": [
-        "http://*/*",
-        "https://*/*"
-      ],
-      "js": [
-        "lib/core.js",
-        "lib/docking.js",
-        "lib/parsers.js",
-        "lib/storage.js",
-        "lib/platform.js",
-        "lib/adapters.js",
-        "lib/translation.js",
-        "lib/player-controller.js",
-        "lib/i18n.js",
-        "content.js"
-      ],
-      "run_at": "document_start"
+      "all_frames": false
     }
   ],
-  "commands": {
-    "toggle-lingualayer": {
-      "suggested_key": { "default": "Alt+Shift+L" },
-      "description": "LinguaLayer ein-/ausblenden"
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "minimal/youtube-parser.js",
+        "minimal/page.js"
+      ],
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*"
+      ]
     }
-  },
+  ],
   "browser_specific_settings": {
     "gecko": {
       "id": "lingualayer@local.invalid",

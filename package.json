@@ -10,10 +10,11 @@
     "lint": "eslint . && web-ext lint --source-dir=src",
     "test": "node --test",
     "build": "node scripts/build.mjs",
-    "dev": "web-ext run --source-dir=src --devtools"
+    "dev": "web-ext run --source-dir=src --no-reload",
+    "dev:watch": "web-ext run --source-dir=src",
+    "dev:debug": "web-ext run --source-dir=src --devtools --no-reload"
   },
   "devDependencies": {
-    "@xmldom/xmldom": "^0.9.10",
     "eslint": "^9.39.4",
     "web-ext": "^10.5.0"
   },
