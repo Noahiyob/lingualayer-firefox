@@ -49,8 +49,8 @@ The independent Netflix path in `src/netflix/` consists of:
 - `content.js`: episode lifecycle, synchronized timing, shortcuts and reuse of
   the existing LinguaLayer UI;
 - `storage.js`: Netflix episode/track-aware local phrases and exports;
-- `providers.js`: an empty, explicit registration boundary for optional
-  translation, NLP, ASR, dictionary and TTS providers;
+- `providers.js`: an explicitly unconfigured registration boundary; the active
+  runtime does not call translation, NLP, ASR, dictionary or TTS providers;
 - `netflix.css`: reversible Netflix layout and native-caption fallback rules.
 
 Runtime details, the cleanup inventory and the Firefox test procedure are in

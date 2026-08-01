@@ -21,6 +21,8 @@
   const cueCache = new Map();
   const listeners = new Set();
   const MAX_VTT_BYTES = 25 * 1024 * 1024;
+  const MAX_MANIFESTS = 24;
+  const MAX_CUE_CACHE_ENTRIES = 48;
   const TARGET_LOCALE_KEY = "lingualayerNetflixPreferredTextLocale";
   const HYDRATION_PREFIX = "lingualayerNetflixHydration|";
 
@@ -33,6 +35,7 @@
   let loadController = null;
   let reloadTimer = 0;
   let targetLanguage = "en";
+  let targetTrackId = "";
   let preferredTextLocale = readSession(TARGET_LOCALE_KEY);
   let lastMetadataSignature = "";
   let currentSnapshot = null;
@@ -79,16 +82,36 @@
         language: track.language,
         kind: track.kind,
         downloadableId: track.downloadableId,
-        urls: track.urls
-      })),
+        hydrated: track.hydrated
+      })).sort((left, right) => left.id.localeCompare(right.id)),
       audio: manifest.audioTracks.map((track) => ({
         id: track.id,
         language: track.language,
         kind: track.kind,
         downloadableId: track.downloadableId,
-        streams: track.streams
-      }))
+        bitrates: track.streams.map((stream) => stream.bitrate)
+          .sort((a, b) => a - b)
+      })).sort((left, right) => left.id.localeCompare(right.id))
     });
+  }
+
+  function resourceSignature(manifest) {
+    return nativeJson({
+      text: manifest.textTracks.map((track) => [track.id, track.urls]),
+      audio: manifest.audioTracks.map((track) => [track.id, track.streams])
+    });
+  }
+
+  function storeManifest(manifest, signature) {
+    manifests.delete(manifest.movieId);
+    manifests.set(manifest.movieId, manifest);
+    manifestSignatures.set(manifest.movieId, signature);
+    while (manifests.size > MAX_MANIFESTS) {
+      const oldest = [...manifests.keys()].find((movieId) =>
+        movieId !== currentSnapshot?.movieId) || manifests.keys().next().value;
+      manifests.delete(oldest);
+      manifestSignatures.delete(oldest);
+    }
   }
 
   function captureManifests(value) {
@@ -102,10 +125,17 @@
       const previous = manifests.get(manifest.movieId);
       const merged = previous ? core.mergeManifest(previous, manifest) : manifest;
       const signature = manifestSignature(merged);
-      if (!previous || manifestSignatures.get(manifest.movieId) !== signature) {
-        manifests.set(merged.movieId, merged);
-        manifestSignatures.set(merged.movieId, signature);
+      const identityChanged = !previous ||
+        manifestSignatures.get(manifest.movieId) !== signature;
+      const resourcesChanged = Boolean(previous &&
+        resourceSignature(previous) !== resourceSignature(merged));
+      storeManifest(merged, signature);
+      if (identityChanged) {
         manifestRevision += 1;
+      } else if (resourcesChanged && currentSnapshot?.movieId === merged.movieId &&
+        (currentState.sourceStatus === "error" ||
+          currentState.targetStatus === "error")) {
+        activeContextKey = "";
       }
     }
   }
@@ -235,7 +265,12 @@
   }
 
   function manifestForMovie(movieId) {
-    return manifests.get(movieId) || null;
+    const manifest = manifests.get(movieId) || null;
+    if (manifest) {
+      manifests.delete(movieId);
+      manifests.set(movieId, manifest);
+    }
+    return manifest;
   }
 
   function titleParts() {
@@ -328,7 +363,9 @@
     );
     const sourceTrack = core.matchTrack(activeText, textTracks) || activeText;
     const audioTrack = core.matchTrack(activeAudio, audioTracks) || activeAudio;
-    const targetTrack = core.selectHumanTarget(
+    const exactTarget = targetTrackId ? textTracks.find((track) =>
+      track.id === targetTrackId && !track.isNone && !track.isForced) : null;
+    const targetTrack = exactTarget || core.selectHumanTarget(
       textTracks, targetLanguage, sourceTrack
     );
     const currentTimeMs = Math.max(0, Number(call(player, "getCurrentTime")) || 0);
@@ -381,6 +418,7 @@
       snapshot.playerTextTrackId || "none",
       snapshot.playerAudioTrackId || "none",
       targetLanguage,
+      targetTrackId || "auto",
       snapshot.isAd ? "ad" : "main",
       manifestKey
     ].join("|");
@@ -419,7 +457,10 @@
     }
     const cacheKey = `${movieId}|${track.downloadableId || track.id}`;
     if (cueCache.has(cacheKey)) {
-      return cueCache.get(cacheKey);
+      const cached = cueCache.get(cacheKey);
+      cueCache.delete(cacheKey);
+      cueCache.set(cacheKey, cached);
+      return cached;
     }
     let finalError = codedError("SUBTITLE_FETCH_FAILED");
     for (const url of track.urls.slice(0, 3)) {
@@ -449,7 +490,11 @@
           finalError = codedError("SUBTITLE_EMPTY");
           continue;
         }
+        cueCache.delete(cacheKey);
         cueCache.set(cacheKey, cues);
+        while (cueCache.size > MAX_CUE_CACHE_ENTRIES) {
+          cueCache.delete(cueCache.keys().next().value);
+        }
         return cues;
       } catch (error) {
         if (signal.aborted) {
@@ -803,7 +848,11 @@
       if (!isWatchPage()) {
         return;
       }
+      const wasConnected = connected;
       connected = true;
+      if (!wasConnected) {
+        targetTrackId = "";
+      }
       const requestedLanguage = String(message.targetLanguage || "").trim();
       if (requestedLanguage) {
         targetLanguage = requestedLanguage;
@@ -832,11 +881,26 @@
       setAudioTrack(String(message.trackId || ""));
     } else if (message.action === "setTargetLanguage") {
       const requested = String(message.language || "").trim();
-      if (requested && requested !== targetLanguage) {
+      if (requested && (requested !== targetLanguage || targetTrackId)) {
         resetPlaybackContext(true);
         targetLanguage = requested;
+        targetTrackId = "";
         preferredTextLocale = requested;
         writeSession(TARGET_LOCALE_KEY, requested);
+        poll();
+      }
+    } else if (message.action === "setTargetTrack") {
+      const requestedId = String(message.trackId || "").trim();
+      const requestedLanguage = String(message.language || "").trim();
+      if (requestedId && (requestedId !== targetTrackId ||
+        (requestedLanguage && requestedLanguage !== targetLanguage))) {
+        resetPlaybackContext(true);
+        targetTrackId = requestedId;
+        if (requestedLanguage) {
+          targetLanguage = requestedLanguage;
+          preferredTextLocale = requestedLanguage;
+          writeSession(TARGET_LOCALE_KEY, requestedLanguage);
+        }
         poll();
       }
     } else if (message.action === "setPlaybackRate") {
@@ -894,6 +958,8 @@
         connected,
         generation,
         manifestCount: manifests.size,
+        manifestSignatureCount: manifestSignatures.size,
+        cueCacheCount: cueCache.size,
         currentMovieId: currentSnapshot?.movieId || "",
         sourceCueCount: currentState.sourceCues.length,
         targetCueCount: currentState.targetCues.length

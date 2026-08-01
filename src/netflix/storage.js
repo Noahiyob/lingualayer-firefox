@@ -69,13 +69,19 @@
   }
 
   function phraseId(value) {
+    const sourceTrack = value?.sourceTrackId || value?.sourceDownloadableId ||
+      value?.sourceLanguage;
+    const targetTrack = value?.targetTrackId || value?.targetDownloadableId ||
+      value?.targetLanguage;
+    const audioTrack = value?.audioTrackId || value?.audioTrackLanguage;
     return [
       "netflix",
       shortText(value?.videoId, 80),
-      shortText(value?.sourceTrackId, 160),
+      shortText(sourceTrack, 160),
+      shortText(targetTrack, 160),
+      shortText(audioTrack, 160),
       Math.max(0, Math.round(Number(value?.startMs) || 0)),
-      Math.max(0, Math.round(Number(value?.endMs) || 0)),
-      shortText(value?.targetTrackId || value?.targetLanguage, 160)
+      Math.max(0, Math.round(Number(value?.endMs) || 0))
     ].join("|");
   }
 
@@ -90,7 +96,6 @@
       `https://www.netflix.com/watch/${encodeURIComponent(videoId)}?t=${
         Math.floor(startMs / 1000)}` : "";
     const phrase = {
-      id: shortText(value?.id || phraseId(value), 500),
       platform: "netflix",
       videoId,
       packageId: shortText(value?.packageId, 80),
@@ -127,7 +132,21 @@
       watchUrl,
       createdAt: shortText(value?.createdAt || new Date().toISOString(), 40)
     };
+    phrase.id = shortText(phraseId(phrase), 500);
     return phrase.id && phrase.videoId && phrase.sourceText ? phrase : null;
+  }
+
+  function normalizePhrases(items) {
+    const normalized = [];
+    const seen = new Set();
+    for (const value of (Array.isArray(items) ? items : []).slice(0, 5000)) {
+      const phrase = normalizePhrase(value);
+      if (phrase && !seen.has(phrase.id)) {
+        seen.add(phrase.id);
+        normalized.push(phrase);
+      }
+    }
+    return normalized;
   }
 
   async function loadPhrases() {
@@ -136,13 +155,11 @@
       return [];
     }
     const stored = await area.get(PHRASES_KEY);
-    return (Array.isArray(stored?.[PHRASES_KEY]) ? stored[PHRASES_KEY] : [])
-      .slice(0, 5000).map(normalizePhrase).filter(Boolean);
+    return normalizePhrases(stored?.[PHRASES_KEY]);
   }
 
   async function storePhrases(items) {
-    const normalized = (Array.isArray(items) ? items : [])
-      .slice(0, 5000).map(normalizePhrase).filter(Boolean);
+    const normalized = normalizePhrases(items);
     const area = localArea();
     if (area) {
       await area.set({ [PHRASES_KEY]: normalized });

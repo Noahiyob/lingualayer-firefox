@@ -55,6 +55,17 @@ test("human target alignment supports one target cue across source cues", () => 
   assert.equal(aligned[2].targetText, "Dritter");
 });
 
+test("human target alignment tolerates gaps up to 250 milliseconds", () => {
+  const aligned = core.alignHumanCues([
+    { startMs: 0, endMs: 1000, text: "Source" }
+  ], [
+    { startMs: 1250, endMs: 1800, text: "Near target" },
+    { startMs: 2051, endMs: 2500, text: "Distant target" }
+  ]);
+
+  assert.equal(aligned[0].targetText, "Near target");
+});
+
 test("Netflix manifest requests receive hydration and WebVTT capabilities", () => {
   const request = {
     languages: ["de-DE", "en"],
@@ -220,6 +231,28 @@ vm.runInContext(await readFile("src/netflix/storage.js", "utf8"),
   storageContext);
 const netflixStorage = storageContext.LLNetflixStorage;
 
+test("Netflix phrase IDs distinguish source, target and audio tracks", () => {
+  const phrase = {
+    videoId: "81234567",
+    sourceTrackId: "source-de",
+    targetTrackId: "target-en",
+    audioTrackId: "audio-de",
+    startMs: 1000,
+    endMs: 2000
+  };
+  const original = netflixStorage.phraseId(phrase);
+
+  assert.notEqual(netflixStorage.phraseId({
+    ...phrase, sourceTrackId: "source-en"
+  }), original);
+  assert.notEqual(netflixStorage.phraseId({
+    ...phrase, targetTrackId: "target-fr"
+  }), original);
+  assert.notEqual(netflixStorage.phraseId({
+    ...phrase, audioTrackId: "audio-en"
+  }), original);
+});
+
 test("Netflix phrases persist complete episode, track and time references", async () => {
   const phrase = {
     videoId: "81234567",
@@ -264,6 +297,15 @@ test("Netflix phrases persist complete episode, track and time references", asyn
   assert.match(saved.watchUrl, /\/watch\/81234567\?t=12$/);
   assert.equal(JSON.parse(netflixStorage.jsonExport([saved]))[0].seriesTitle,
     "Series");
+
+  const audioVariant = await netflixStorage.togglePhrase({
+    ...phrase,
+    audioTrackId: "audio-en",
+    audioTrackLanguage: "en",
+    audioTrackLabel: "English"
+  });
+  assert.equal(audioVariant.saved, true);
+  assert.equal(audioVariant.items.length, 2);
 });
 
 test("provider registry exposes only explicitly registered capabilities", async () => {
@@ -272,6 +314,13 @@ test("provider registry exposes only explicitly registered capabilities", async 
   vm.runInContext(await readFile("src/netflix/providers.js", "utf8"),
     providerContext);
   const registry = providerContext.LLNetflixProviders.createRegistry();
+  assert.deepEqual(JSON.parse(JSON.stringify(
+    providerContext.LLNetflixProviders.runtimeStatus
+  )), {
+    configured: false,
+    code: "PROVIDERS_NOT_CONFIGURED",
+    capabilities: []
+  });
 
   assert.equal(registry.available("translation"), false);
   await assert.rejects(registry.invoke("translation", {}), (error) =>

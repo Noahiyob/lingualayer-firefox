@@ -3,6 +3,7 @@
 
   const runtimeVersion = "1.0.0";
   const protocol = "lingualayer-netflix-v1";
+  const PENDING_SAVED_KEY = "lingualayerNetflixPendingSavedPhrase";
   const priorCoordinator = window.__LINGUALAYER_NETFLIX_CONTENT_RUNTIME__;
   priorCoordinator?.dispose?.();
 
@@ -21,6 +22,42 @@
 
   function isWatchPage() {
     return /^\/watch\/[^/?#]+\/?$/.test(location.pathname);
+  }
+
+  function savedOpenReference(value) {
+    if (!value || typeof value !== "object" || !value.videoId) {
+      return null;
+    }
+    return {
+      videoId: String(value.videoId).slice(0, 80),
+      sourceTrackId: String(value.sourceTrackId || "").slice(0, 160),
+      targetTrackId: String(value.targetTrackId || "").slice(0, 160),
+      targetLanguage: String(value.targetLanguage || "").slice(0, 40),
+      audioTrackId: String(value.audioTrackId || "").slice(0, 160),
+      startMs: Math.max(0, Math.round(Number(value.startMs) || 0))
+    };
+  }
+
+  function readPendingSavedOpen() {
+    try {
+      return savedOpenReference(JSON.parse(
+        window.sessionStorage.getItem(PENDING_SAVED_KEY) || "null"
+      ));
+    } catch {
+      return null;
+    }
+  }
+
+  function writePendingSavedOpen(value) {
+    try {
+      if (value) {
+        window.sessionStorage.setItem(PENDING_SAVED_KEY, JSON.stringify(value));
+      } else {
+        window.sessionStorage.removeItem(PENDING_SAVED_KEY);
+      }
+    } catch {
+      // Track restoration still works within the current document.
+    }
   }
 
   function startWatchRuntime() {
@@ -74,6 +111,8 @@
     let rateSelect = null;
     let settingsAdapted = false;
     let ccEnabled = false;
+    let pendingSavedOpen = readPendingSavedOpen();
+    let pendingSavedCommand = "";
 
     function sendCommand(action, detail = {}) {
       if (disposed || !channelId) {
@@ -90,6 +129,28 @@
 
     function isPlaybackBlocked() {
       return !playerReady || playbackState !== "main-ready";
+    }
+
+    function setPendingSavedOpen(item, persist = false) {
+      pendingSavedOpen = savedOpenReference(item);
+      pendingSavedCommand = "";
+      if (persist) {
+        writePendingSavedOpen(pendingSavedOpen);
+      }
+      return pendingSavedOpen;
+    }
+
+    function clearPendingSavedOpen() {
+      pendingSavedOpen = null;
+      pendingSavedCommand = "";
+      writePendingSavedOpen(null);
+    }
+
+    function requestSavedTrack(command, action, detail) {
+      if (pendingSavedCommand !== command) {
+        pendingSavedCommand = command;
+        sendCommand(action, detail);
+      }
     }
 
     function sourceLanguage() {
@@ -154,6 +215,8 @@
           sourceTrackId: sourceTrack?.id || selectedTrackId,
           targetTrackId: targetTrack?.id || preferences.targetLanguage,
           targetLanguage: preferences.targetLanguage,
+          audioTrackId: audioTrack?.id || selectedAudioTrackId,
+          audioTrackLanguage: audioTrack?.language || "und",
           startMs: cue.startMs,
           endMs: cue.endMs
         };
@@ -435,10 +498,8 @@
         copyPhrase(index, mode);
       },
       onSavedCueClick(item) {
-        const index = core.cueIndexAtOrBefore(displayCues, item.startMs);
-        if (index >= 0) {
-          seekToCue(index, true);
-        }
+        setPendingSavedOpen(item);
+        restorePendingSavedOpen();
       },
       onDeleteSaved(id) {
         deleteSaved(id);
@@ -648,6 +709,57 @@
       };
     }
 
+    function restorePendingSavedOpen() {
+      const item = pendingSavedOpen;
+      if (!item || !videoId || item.videoId !== videoId || !playerReady) {
+        return;
+      }
+      if (item.targetLanguage &&
+        preferences.targetLanguage !== item.targetLanguage) {
+        const command = `language:${item.targetLanguage}`;
+        if (pendingSavedCommand !== command) {
+          pendingSavedCommand = command;
+          applyPreferences({ targetLanguage: item.targetLanguage }, true);
+        }
+        return;
+      }
+      if (item.sourceTrackId && selectedTrackId !== item.sourceTrackId) {
+        if (tracks.some((track) => track.id === item.sourceTrackId)) {
+          requestSavedTrack(`source:${item.sourceTrackId}`, "setSourceTrack", {
+            trackId: item.sourceTrackId
+          });
+        }
+        return;
+      }
+      if (item.audioTrackId && selectedAudioTrackId !== item.audioTrackId) {
+        if (audioTracks.some((track) => track.id === item.audioTrackId)) {
+          requestSavedTrack(`audio:${item.audioTrackId}`, "setAudioTrack", {
+            trackId: item.audioTrackId
+          });
+        }
+        return;
+      }
+      if (item.targetTrackId && targetTrack?.id !== item.targetTrackId) {
+        if (tracks.some((track) => track.id === item.targetTrackId)) {
+          requestSavedTrack(`target:${item.targetTrackId}`, "setTargetTrack", {
+            trackId: item.targetTrackId,
+            language: item.targetLanguage
+          });
+        }
+        return;
+      }
+      pendingSavedCommand = "";
+      if (isPlaybackBlocked() || sourceStatus !== "ready" ||
+        !displayCues.length) {
+        return;
+      }
+      const index = core.cueIndexAtOrBefore(displayCues, item.startMs);
+      if (index >= 0) {
+        clearPendingSavedOpen();
+        seekToCue(index, true);
+      }
+    }
+
     function acceptState(message) {
       if (!core.acceptsSnapshot({ videoId, generation }, message) ||
         Number(message.sequence) <= lastSequence) {
@@ -696,6 +808,7 @@
       updateTargetOptions();
       updateAudioOptions();
       refreshDisplayCues(changedVideo || currentCueIndex >= displayCues.length);
+      restorePendingSavedOpen();
     }
 
     function acceptClock(message) {
@@ -708,6 +821,7 @@
         message.playbackState
       ) ? message.playbackState : playbackState;
       updateClock(message);
+      restorePendingSavedOpen();
     }
 
     function onPageMessage(event) {
@@ -878,6 +992,7 @@
       }
       event.preventDefault();
       event.stopImmediatePropagation();
+      setPendingSavedOpen(item, true);
       location.assign(item.watchUrl);
     }
 

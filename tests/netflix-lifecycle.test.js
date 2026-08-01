@@ -288,7 +288,8 @@ function pageHarness(options = {}) {
         movieId: id,
         packageId: `package-${id}`,
         viewableType: "episode",
-        textTracks: textTracks.map((track) => ({
+        textTracks: (options.reverseTracks ? [...textTracks].reverse() :
+          textTracks).map((track) => ({
           ...track,
           downloadables: track.isNoneTrack ||
             (options.unhydratedTarget && track.id === "text-en") ? {} : {
@@ -296,7 +297,8 @@ function pageHarness(options = {}) {
               downloadableId: `download-${id}-${track.id}`,
               downloadUrls: {
                 primary: `https://cdn.example/${
-                  track.id === "text-en" ? "en" : "de"}.vtt?movie=${id}`
+                  track.id === "text-en" ? "en" : "de"}.vtt?movie=${id}${
+                    options.urlToken ? `&token=${options.urlToken}` : ""}`
               }
             }
           }
@@ -336,6 +338,9 @@ function pageHarness(options = {}) {
     captureManifest,
     command,
     context,
+    diagnostics() {
+      return windowProxy.__LINGUALAYER_NETFLIX_PAGE_RUNTIME__.diagnostics();
+    },
     fetchCalls,
     get activeAudioId() { return activeAudioId; },
     get activeTextId() { return activeTextId; },
@@ -476,6 +481,7 @@ test("Netflix page runtime delegates every player control to videoPlayer", async
   harness.command("setPlaybackRate", { value: 1.5 });
   harness.command("setSourceTrack", { trackId: "text-en" });
   harness.command("setAudioTrack", { trackId: "audio-en" });
+  harness.command("setTargetTrack", { trackId: "text-de", language: "de" });
   await harness.settle();
 
   assert.equal(harness.activeTextId, "text-en");
@@ -486,6 +492,11 @@ test("Netflix page runtime delegates every player control to videoPlayer", async
   assert.equal(harness.playerCalls.some(([name]) => name === "play"), true);
   assert.equal(harness.playerCalls.some(([name, value]) =>
     name === "setPlaybackRate" && value === 1.5), true);
+  const restoredTarget = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.targetTrack?.id === "text-de" &&
+    message.targetStatus === "ready").at(-1);
+  assert.ok(restoredTarget);
 });
 
 test("a seamless Netflix movie ID change starts a fresh generation", async () => {
@@ -542,6 +553,45 @@ test("a movie switch waits for its exact manifest", async () => {
   assert.equal(ready.metadata.packageId, "package-200");
   assert.equal(harness.fetchCalls.slice(previousFetchCount).every((call) =>
     call.url.includes("movie=200")), true);
+});
+
+test("renewed signed URLs do not create a new Netflix context identity", async () => {
+  const harness = pageHarness();
+  harness.captureManifest("100", { urlToken: "first" });
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  await harness.poll();
+  const generation = harness.diagnostics().generation;
+  const fetchCount = harness.fetchCalls.length;
+
+  harness.captureManifest("100", {
+    urlToken: "renewed",
+    reverseTracks: true
+  });
+  await harness.poll();
+
+  assert.equal(harness.diagnostics().generation, generation);
+  assert.equal(harness.fetchCalls.length, fetchCount);
+});
+
+test("Netflix manifest, signature and cue caches stay bounded", async () => {
+  const harness = pageHarness();
+  harness.movieId = "1000";
+  harness.captureManifest("1000");
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  await harness.poll();
+
+  for (let index = 1; index <= 30; index += 1) {
+    const movieId = String(1000 + index);
+    harness.movieId = movieId;
+    harness.captureManifest(movieId);
+    await harness.poll();
+  }
+
+  const diagnostics = harness.diagnostics();
+  assert.ok(diagnostics.manifestCount <= 24);
+  assert.equal(diagnostics.manifestSignatureCount,
+    diagnostics.manifestCount);
+  assert.ok(diagnostics.cueCacheCount <= 48);
 });
 
 test("track switches abort in-flight Netflix subtitle requests immediately", async () => {

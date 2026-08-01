@@ -4,6 +4,7 @@
   const WEBVTT_PROFILE = "webvtt-lssdh-ios8";
   const MAX_TRACKS = 500;
   const MAX_CUES = 100_000;
+  const MAX_ALIGNMENT_GAP_MS = 250;
 
   function stringValue(value) {
     if (typeof value === "string" || typeof value === "number") {
@@ -217,7 +218,23 @@
         }
       }
       if (bestIndex < 0) {
-        continue;
+        let nearestGap = MAX_ALIGNMENT_GAP_MS + 1;
+        for (const sourceIndex of [firstCandidate - 1, firstCandidate]) {
+          const source = sources[sourceIndex];
+          if (!source) {
+            continue;
+          }
+          const gap = source.endMs < target.startMs ?
+            target.startMs - source.endMs : source.startMs > target.endMs ?
+              source.startMs - target.endMs : 0;
+          if (gap < nearestGap) {
+            nearestGap = gap;
+            bestIndex = sourceIndex;
+          }
+        }
+        if (nearestGap > MAX_ALIGNMENT_GAP_MS) {
+          continue;
+        }
       }
       const targetDuration = target.endMs - target.startMs;
       const selected = new Set([bestIndex]);

@@ -8,6 +8,11 @@
     dictionary: "lookup",
     tts: "synthesizeSpeech"
   });
+  const runtimeStatus = Object.freeze({
+    configured: false,
+    code: "PROVIDERS_NOT_CONFIGURED",
+    capabilities: Object.freeze([])
+  });
 
   function providerError(code, message) {
     const error = new Error(message);
@@ -104,6 +109,7 @@
   scope.LLNetflixProviders = Object.freeze({
     capabilityMethods,
     createRegistry,
-    registry
+    registry,
+    runtimeStatus
   });
 })(typeof globalThis === "object" ? globalThis : window);
