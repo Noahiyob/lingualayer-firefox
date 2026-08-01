@@ -1,41 +1,58 @@
-# LinguaLayer Firefox
+# LinguaLayer for Firefox
 
-A clean-room, local-first Firefox extension for language learning with YouTube and Netflix.
+LinguaLayer is a clean-room YouTube and Netflix subtitle runtime for Firefox.
+It loads first-party caption tracks in each site's page context, renders
+separate source and human target subtitles, and provides a synchronized local
+learning panel. There is no telemetry and no access to DRM, decrypted audio or
+decrypted video.
 
-## Included
+The YouTube caption core has been verified manually with English and German ASR
+source tracks and German and French translation targets. Netflix uses its
+internal player API and signed WebVTT resources from the first-party manifest;
+current site behavior still requires a real logged-in Firefox acceptance run.
 
-- YouTube subtitle tracks from official `json3` timed-text data
-- Manual and automatic caption parsing with stable cue blocks
-- Dual subtitles:
-  - human target track where available
-  - otherwise YouTube `tlang`
-  - optional MyMemory fallback for the current cue
-- Best-effort Netflix WebVTT adapter plus SRT/VTT upload fallback
-- Transcript, track picker and target-language picker
-- `A` previous, `S` repeat, `D` next and `Q` auto-pause
-- Native YouTube shortcuts such as `T`, `F`, `K`, `C`, `J`, `L`, `M` remain untouched
-- Clickable words, TTS, saved words and phrases
-- IndexedDB library and SM-2 review scheduling
-- JSON, CSV, TSV, SRT and WebVTT export
-- AnkiConnect export
-- German and English interface
-- Shadow DOM UI, responsive layout, light/dark support
-- Runtime diagnostics without URLs, tokens, signatures or subtitle text
-- No telemetry and no account requirement
+## Development
 
-## Install
+Requirements: Node.js 20+ and Firefox 142+.
 
-```bash
-cd /Users/noah/Leben/Uni/lingualayer-firefox
+```sh
 npm install
 npm run check
 npm run lint
 npm test
+npm run build
+```
+
+Start an interactive Firefox profile with:
+
+```sh
 npm run dev
 ```
 
-`npm run dev` opens a separate Firefox profile with the extension installed temporarily.
+## Runtime
 
-## Reality check
+The YouTube path remains the six files in `src/minimal/`:
 
-YouTube and Netflix use private, changeable page APIs. The parsers and state machines are tested locally, but real platform tests remain necessary, especially for Netflix.
+- `page.js`: current YouTube player discovery and first-party caption fetches;
+- `youtube-parser.js`: JSON3 parsing, display-phrase grouping and cue lookup;
+- `content.js`: nonce channel, video timing, shortcuts and UI coordination;
+- `ui.js`: player-bound captions, panel, tabs and menus;
+- `storage.js`: direct local phrase/settings persistence and JSON/CSV output;
+- `youtube.css`: reversible YouTube layout reservation and presentation.
+
+The independent Netflix path in `src/netflix/` consists of:
+
+- `core.js`: manifest normalization, WebVTT parsing, track matching and human
+  target alignment;
+- `page.js`: early manifest interception, signed caption fetches and exclusive
+  control through Netflix's internal `videoPlayer` API;
+- `content.js`: episode lifecycle, synchronized timing, shortcuts and reuse of
+  the existing LinguaLayer UI;
+- `storage.js`: Netflix episode/track-aware local phrases and exports;
+- `providers.js`: an explicit provider boundary; Netflix invokes translation
+  only when a translation provider has been registered, while NLP, ASR,
+  dictionary and TTS remain unused;
+- `netflix.css`: reversible Netflix layout and native-caption fallback rules.
+
+Runtime details, the cleanup inventory and the Firefox test procedure are in
+[`docs/MINIMAL_YOUTUBE_RUNTIME.md`](docs/MINIMAL_YOUTUBE_RUNTIME.md).

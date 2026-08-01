@@ -1,7 +1,9 @@
 node_modules/
-dist/
-web-ext-artifacts/
-*.log
+dist/*
+!dist/.gitkeep
+.web-extension-id
+*.xpi
+*.zip
 .DS_Store
 .env
 .env.*

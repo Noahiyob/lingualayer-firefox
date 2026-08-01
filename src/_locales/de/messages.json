@@ -1,4 +1,8 @@
 {
-  "extensionName": { "message": "LinguaLayer" },
-  "extensionDescription": { "message": "Zweisprachige Untertitel, Transkriptsteuerung, Wortschatz und lokales Wiederholen für YouTube und Netflix." }
+  "extensionName": {
+    "message": "LinguaLayer"
+  },
+  "extensionDescription": {
+    "message": "Zweisprachige Untertitel, Transkript und privates lokales Vokabellernen."
+  }
 }
