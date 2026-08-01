@@ -12,6 +12,7 @@ export default [
         location: "readonly",
         history: "readonly",
         navigator: "readonly",
+        performance: "readonly",
         indexedDB: "readonly",
         IDBKeyRange: "readonly",
         Blob: "readonly",

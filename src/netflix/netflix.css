@@ -1,0 +1,44 @@
+html.llm-panel-open .watch-video--player-view {
+  box-sizing: border-box !important;
+  right: auto !important;
+  width: calc(100vw - var(--llm-panel-width)) !important;
+  max-width: calc(100vw - var(--llm-panel-width)) !important;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-panel {
+  right: 0;
+  border-left-color: #4b4b4b;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-netflix-setting +
+  .llm-netflix-setting {
+  border-top: 1px solid #303033;
+}
+
+.watch-video--player-view > .llm-overlay,
+.watch-video--player-view .llm-overlay {
+  z-index: 1000;
+  bottom: 13%;
+}
+
+html.llm-native-captions-hidden .player-timedtext,
+html.llm-native-captions-hidden .image-based-timed-text,
+html.llm-native-captions-hidden [data-uia="player-timedtext"],
+html.llm-native-captions-hidden [data-uia="timed-text"],
+html.llm-native-captions-hidden [class*="timed-text" i] {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+@media (max-width: 900px) {
+  html.llm-panel-open .watch-video--player-view {
+    right: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+
+  #lingualayer-minimal-root.llm-netflix-root .llm-panel {
+    width: min(380px, 100vw);
+    background: rgb(24 24 24 / 96%);
+  }
+}

@@ -22,7 +22,13 @@ const required = [
   "minimal/youtube-parser.js",
   "minimal/storage.js",
   "minimal/ui.js",
-  "minimal/youtube.css"
+  "minimal/youtube.css",
+  "netflix/content.js",
+  "netflix/core.js",
+  "netflix/netflix.css",
+  "netflix/page.js",
+  "netflix/providers.js",
+  "netflix/storage.js"
 ];
 for (const file of required) {
   await readFile(new URL(file, src));
@@ -31,13 +37,14 @@ const manifest = JSON.parse(await readFile(new URL("manifest.json", src), "utf8"
 if (manifest.manifest_version !== 3) {
   throw new Error("Manifest must be MV3");
 }
-if (manifest.content_scripts.length !== 1) {
-  throw new Error("Minimal runtime requires exactly one content script entry");
+if (manifest.content_scripts.length !== 3) {
+  throw new Error("Runtime requires YouTube plus two Netflix script entries");
 }
 if (JSON.stringify(manifest.permissions) !== JSON.stringify(["storage"])) {
   throw new Error("Minimal runtime requires only the storage permission");
 }
-const runtimeEntry = manifest.content_scripts[0];
+const runtimeEntry = manifest.content_scripts.find((entry) =>
+  entry.matches?.includes("https://www.youtube.com/*"));
 const expectedScripts = [
   "minimal/youtube-parser.js",
   "minimal/storage.js",
@@ -51,6 +58,30 @@ if (JSON.stringify(runtimeEntry.js) !== JSON.stringify(expectedScripts) ||
 if (JSON.stringify(runtimeEntry.css) !==
   JSON.stringify(["minimal/youtube.css"])) {
   throw new Error("Manifest must reference only the minimal YouTube stylesheet");
+}
+const netflixMain = manifest.content_scripts.find((entry) =>
+  entry.world === "MAIN" &&
+  entry.matches?.includes("https://www.netflix.com/*"));
+if (JSON.stringify(netflixMain?.js) !== JSON.stringify([
+  "netflix/core.js",
+  "netflix/page.js"
+])) {
+  throw new Error("Netflix MAIN-world runtime is incomplete");
+}
+const netflixIsolated = manifest.content_scripts.find((entry) =>
+  entry.world === "ISOLATED" &&
+  entry.matches?.includes("https://www.netflix.com/*"));
+if (JSON.stringify(netflixIsolated?.js) !== JSON.stringify([
+  "netflix/core.js",
+  "netflix/providers.js",
+  "netflix/storage.js",
+  "minimal/ui.js",
+  "netflix/content.js"
+]) || JSON.stringify(netflixIsolated?.css) !== JSON.stringify([
+  "minimal/youtube.css",
+  "netflix/netflix.css"
+])) {
+  throw new Error("Netflix isolated runtime is incomplete");
 }
 const accessible = manifest.web_accessible_resources?.flatMap((entry) =>
   entry.resources || []) || [];
@@ -100,7 +131,13 @@ const allowedSourceFiles = new Set([
   "minimal/storage.js",
   "minimal/ui.js",
   "minimal/youtube-parser.js",
-  "minimal/youtube.css"
+  "minimal/youtube.css",
+  "netflix/content.js",
+  "netflix/core.js",
+  "netflix/netflix.css",
+  "netflix/page.js",
+  "netflix/providers.js",
+  "netflix/storage.js"
 ]);
 for (const file of sourceFiles) {
   const path = relative(sourceRoot, file);
