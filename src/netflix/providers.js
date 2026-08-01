@@ -8,12 +8,6 @@
     dictionary: "lookup",
     tts: "synthesizeSpeech"
   });
-  const runtimeStatus = Object.freeze({
-    configured: false,
-    code: "PROVIDERS_NOT_CONFIGURED",
-    capabilities: Object.freeze([])
-  });
-
   function providerError(code, message) {
     const error = new Error(message);
     error.code = code;
@@ -77,6 +71,9 @@
     }
 
     async function invoke(capability, request, preferredId = "") {
+      if (request?.signal?.aborted) {
+        throw providerError("PROVIDER_ABORTED", "Provider-Aufruf abgebrochen");
+      }
       const selected = providerFor(capability, preferredId);
       if (!selected) {
         throw providerError(
@@ -87,6 +84,9 @@
       const [id, entry] = selected;
       const method = capabilityMethods[capability];
       const result = await entry.provider[method](request);
+      if (request?.signal?.aborted) {
+        throw providerError("PROVIDER_ABORTED", "Provider-Aufruf abgebrochen");
+      }
       if (result === undefined) {
         throw providerError(
           "EMPTY_PROVIDER_RESULT",
@@ -106,6 +106,31 @@
   }
 
   const registry = createRegistry();
+  const runtimeStatus = {};
+  Object.defineProperties(runtimeStatus, {
+    configured: {
+      enumerable: true,
+      get() {
+        return registry.describe().length > 0;
+      }
+    },
+    code: {
+      enumerable: true,
+      get() {
+        return registry.describe().length ?
+          "PROVIDERS_CONFIGURED" : "PROVIDERS_NOT_CONFIGURED";
+      }
+    },
+    capabilities: {
+      enumerable: true,
+      get() {
+        return Object.freeze([...new Set(registry.describe().flatMap(
+          (provider) => provider.capabilities
+        ))]);
+      }
+    }
+  });
+  Object.freeze(runtimeStatus);
   scope.LLNetflixProviders = Object.freeze({
     capabilityMethods,
     createRegistry,

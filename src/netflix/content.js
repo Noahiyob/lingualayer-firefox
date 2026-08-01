@@ -10,9 +10,29 @@
   const core = globalThis.LLNetflixCore;
   const storage = globalThis.LLNetflixStorage;
   const uiFactory = globalThis.LLMinimalUI;
+  const providerRegistry = globalThis.LLNetflixProviders?.registry || null;
   if (!core || !storage || !uiFactory) {
     return;
   }
+
+  const MAX_MACHINE_CUE_CACHE_ENTRIES = 24;
+  const MACHINE_LANGUAGES = Object.freeze([
+    ["ar", "العربية"], ["bg", "Български"], ["ca", "Català"],
+    ["zh-Hans", "中文（简体）"], ["zh-Hant", "中文（繁體）"],
+    ["hr", "Hrvatski"], ["cs", "Čeština"], ["da", "Dansk"],
+    ["nl", "Nederlands"], ["en", "English"], ["et", "Eesti"],
+    ["fi", "Suomi"], ["fr", "Français"], ["de", "Deutsch"],
+    ["el", "Ελληνικά"], ["he", "עברית"], ["hi", "हिन्दी"],
+    ["hu", "Magyar"], ["id", "Bahasa Indonesia"], ["it", "Italiano"],
+    ["ja", "日本語"], ["ko", "한국어"], ["lv", "Latviešu"],
+    ["lt", "Lietuvių"], ["ms", "Bahasa Melayu"], ["no", "Norsk"],
+    ["pl", "Polski"], ["pt-BR", "Português (Brasil)"],
+    ["pt-PT", "Português (Portugal)"], ["ro", "Română"],
+    ["ru", "Русский"], ["sr", "Српски"], ["sk", "Slovenčina"],
+    ["sl", "Slovenščina"], ["es", "Español"], ["sv", "Svenska"],
+    ["th", "ไทย"], ["tr", "Türkçe"], ["uk", "Українська"],
+    ["vi", "Tiếng Việt"]
+  ]);
 
   const coordinatorId = typeof crypto.randomUUID === "function" ?
     crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -32,6 +52,7 @@
       videoId: String(value.videoId).slice(0, 80),
       sourceTrackId: String(value.sourceTrackId || "").slice(0, 160),
       targetTrackId: String(value.targetTrackId || "").slice(0, 160),
+      targetTrackType: String(value.targetTrackType || "").slice(0, 60),
       targetLanguage: String(value.targetLanguage || "").slice(0, 40),
       audioTrackId: String(value.audioTrackId || "").slice(0, 160),
       startMs: Math.max(0, Math.round(Number(value.startMs) || 0))
@@ -85,9 +106,20 @@
     let selectedAudioTrackId = "";
     let sourceTrack = null;
     let targetTrack = null;
+    let humanTargetTrack = null;
     let audioTrack = null;
     let sourceCues = [];
     let targetCues = [];
+    let humanTargetCues = [];
+    let humanTargetStatus = "idle";
+    let pageErrorCode = "";
+    let machineTargetCues = [];
+    let machineTargetStatus = "idle";
+    let machineErrorCode = "";
+    let machineProviderId = "";
+    let machineRequest = null;
+    let machineRequestGeneration = 0;
+    const machineCueCache = new Map();
     let displayCues = [];
     let metadata = {};
     let currentCueIndex = -1;
@@ -109,6 +141,9 @@
     let autoPauseEnabled = preferences.autoPause;
     let audioSelect = null;
     let rateSelect = null;
+    let translationSelect = null;
+    let translationHint = null;
+    let legacyTargetSelect = null;
     let settingsAdapted = false;
     let ccEnabled = false;
     let pendingSavedOpen = readPendingSavedOpen();
@@ -156,6 +191,232 @@
     function sourceLanguage() {
       return sourceTrack?.language ||
         tracks.find((track) => track.id === selectedTrackId)?.language || "und";
+    }
+
+    function translationProvider(preferredId = "") {
+      if (!providerRegistry) {
+        return null;
+      }
+      const providers = providerRegistry.describe().filter((provider) =>
+        provider.capabilities.includes("translation"));
+      return providers.find((provider) => provider.id === preferredId) ||
+        providers[0] || null;
+    }
+
+    function machineLanguageLabel(language) {
+      return MACHINE_LANGUAGES.find(([code]) => code === language)?.[1] ||
+        language;
+    }
+
+    function machineTargetTrack() {
+      const providerId = machineProviderId || translationProvider()?.id ||
+        "unconfigured";
+      return {
+        id: `machine:${providerId}:${preferences.targetLanguage}`.slice(0, 160),
+        language: preferences.targetLanguage,
+        label: `${machineLanguageLabel(preferences.targetLanguage)} · Maschinell`,
+        kind: "machine",
+        rawTrackType: "provider",
+        isNone: false,
+        isForced: false,
+        isClosedCaptions: false,
+        downloadableId: "",
+        hydrated: true
+      };
+    }
+
+    function usesMachineTranslation() {
+      return preferences.translationMode === "machine" || Boolean(
+        !humanTargetTrack && humanTargetStatus === "error" &&
+        translationProvider()
+      );
+    }
+
+    function syncEffectiveTranslation() {
+      if (usesMachineTranslation()) {
+        targetTrack = machineTargetTrack();
+        targetCues = machineTargetCues;
+        targetStatus = machineTargetStatus;
+        errorCode = sourceStatus === "error" ? pageErrorCode : machineErrorCode;
+      } else {
+        targetTrack = humanTargetTrack;
+        targetCues = humanTargetCues;
+        targetStatus = humanTargetStatus;
+        errorCode = pageErrorCode;
+      }
+    }
+
+    function cueSignature(cues) {
+      let hash = 2166136261;
+      for (const cue of cues) {
+        const value = `${cue.startMs}:${cue.endMs}:${cue.text}\u0000`;
+        for (let index = 0; index < value.length; index += 1) {
+          hash ^= value.charCodeAt(index);
+          hash = Math.imul(hash, 16777619);
+        }
+      }
+      return `${cues.length}:${(hash >>> 0).toString(16)}`;
+    }
+
+    function machineContextKey(providerId) {
+      return [
+        videoId,
+        sourceTrack?.downloadableId || sourceTrack?.id || selectedTrackId,
+        audioTrack?.id || selectedAudioTrackId,
+        sourceLanguage(),
+        preferences.targetLanguage,
+        providerId,
+        cueSignature(sourceCues)
+      ].join("|");
+    }
+
+    function cacheMachineCues(key, cues) {
+      machineCueCache.delete(key);
+      machineCueCache.set(key, cues);
+      while (machineCueCache.size > MAX_MACHINE_CUE_CACHE_ENTRIES) {
+        machineCueCache.delete(machineCueCache.keys().next().value);
+      }
+    }
+
+    function normalizeProviderCues(value) {
+      const raw = Array.isArray(value) ? value :
+        Array.isArray(value?.cues) ? value.cues : [];
+      const normalized = raw.slice(0, sourceCues.length).map((item, index) => {
+        const text = typeof item === "string" ? item : String(
+          item?.text ?? item?.translation ?? item?.translatedText ?? ""
+        );
+        const requestedIndex = Number(item?.sourceCueIndex ?? item?.index);
+        const sourceIndex = Number.isInteger(requestedIndex) &&
+          requestedIndex >= 0 && requestedIndex < sourceCues.length ?
+          requestedIndex : index;
+        const source = sourceCues[sourceIndex];
+        if (!source || !text.trim()) {
+          return null;
+        }
+        return {
+          index: sourceIndex,
+          startMs: source.startMs,
+          endMs: source.endMs,
+          text
+        };
+      }).filter(Boolean);
+      return normalizeCues(normalized).sort((left, right) =>
+        left.startMs - right.startMs || left.endMs - right.endMs);
+    }
+
+    function abortMachineRequest() {
+      machineRequestGeneration += 1;
+      machineRequest?.controller.abort();
+      machineRequest = null;
+      if (machineTargetStatus === "loading") {
+        machineTargetStatus = machineTargetCues.length ? "ready" : "idle";
+        machineErrorCode = "";
+      }
+    }
+
+    function renderTranslationState(refresh = true) {
+      syncEffectiveTranslation();
+      ui.setStatus(sourceStatus, targetStatus, errorCode);
+      updateTranslationOptions();
+      if (refresh) {
+        refreshDisplayCues(false);
+      }
+    }
+
+    function ensureMachineTranslation() {
+      if (!usesMachineTranslation()) {
+        abortMachineRequest();
+        return;
+      }
+      if (isPlaybackBlocked() || sourceStatus !== "ready" || !sourceCues.length) {
+        abortMachineRequest();
+        renderTranslationState();
+        return;
+      }
+      const provider = translationProvider(machineProviderId);
+      if (!provider) {
+        abortMachineRequest();
+        machineProviderId = "";
+        machineTargetCues = [];
+        machineTargetStatus = "error";
+        machineErrorCode = "Kein Übersetzungsprovider konfiguriert";
+        renderTranslationState();
+        return;
+      }
+      machineProviderId = provider.id;
+      const key = machineContextKey(provider.id);
+      if (machineRequest?.key === key) {
+        return;
+      }
+      if (machineCueCache.has(key)) {
+        abortMachineRequest();
+        const cached = machineCueCache.get(key);
+        machineCueCache.delete(key);
+        machineCueCache.set(key, cached);
+        machineTargetCues = cached;
+        machineTargetStatus = "ready";
+        machineErrorCode = "";
+        renderTranslationState();
+        return;
+      }
+      abortMachineRequest();
+      machineTargetCues = [];
+      machineTargetStatus = "loading";
+      machineErrorCode = "";
+      const controller = new AbortController();
+      const requestGeneration = ++machineRequestGeneration;
+      machineRequest = { controller, key };
+      renderTranslationState();
+      const request = {
+        platform: "netflix",
+        videoId,
+        metadata: { ...metadata },
+        sourceLanguage: sourceLanguage(),
+        targetLanguage: preferences.targetLanguage,
+        sourceTrack: sourceTrack ? { ...sourceTrack } : null,
+        audioTrack: audioTrack ? { ...audioTrack } : null,
+        cues: sourceCues.map((cue, index) => ({
+          index,
+          startMs: cue.startMs,
+          endMs: cue.endMs,
+          text: cue.text
+        })),
+        signal: controller.signal
+      };
+      providerRegistry.invoke("translation", request, provider.id)
+        .then(({ result, providerId }) => {
+          if (controller.signal.aborted || disposed ||
+            requestGeneration !== machineRequestGeneration ||
+            machineRequest?.key !== key || !usesMachineTranslation() ||
+            isPlaybackBlocked() || machineContextKey(providerId) !== key) {
+            return;
+          }
+          const cues = normalizeProviderCues(result);
+          if (!cues.length) {
+            const error = new Error("Provider lieferte keine Übersetzung");
+            error.code = "EMPTY_TRANSLATION_RESULT";
+            throw error;
+          }
+          machineRequest = null;
+          machineProviderId = providerId;
+          machineTargetCues = cues;
+          machineTargetStatus = "ready";
+          machineErrorCode = "";
+          cacheMachineCues(key, cues);
+          renderTranslationState();
+        }).catch((error) => {
+          if (controller.signal.aborted || disposed ||
+            requestGeneration !== machineRequestGeneration ||
+            machineRequest?.key !== key) {
+            return;
+          }
+          machineRequest = null;
+          machineTargetCues = [];
+          machineTargetStatus = "error";
+          machineErrorCode = String(error?.code ||
+            "Maschinelle Übersetzung fehlgeschlagen").slice(0, 120);
+          renderTranslationState();
+        });
     }
 
     function currentTitle() {
@@ -457,6 +718,8 @@
         return;
       }
       const previousTarget = preferences.targetLanguage;
+      const previousTranslationMode = preferences.translationMode;
+      const previousTargetTrackId = preferences.targetTrackId;
       const previousRate = preferences.playbackRate;
       preferences = storage.normalizeSettings({ ...preferences, ...partial });
       autoPauseEnabled = preferences.autoPause;
@@ -465,17 +728,43 @@
         rateSelect.value = String(preferences.playbackRate);
       }
       ui.setAutoPause(autoPauseEnabled, ccEnabled && !isPlaybackBlocked());
-      if (preferences.targetLanguage !== previousTarget) {
+      const translationChanged = preferences.targetLanguage !== previousTarget ||
+        preferences.translationMode !== previousTranslationMode ||
+        preferences.targetTrackId !== previousTargetTrackId;
+      if (translationChanged) {
+        abortMachineRequest();
         targetCues = [];
-        sendCommand("setTargetLanguage", {
-          language: preferences.targetLanguage
-        });
-        refreshDisplayCues(false);
+        if (preferences.translationMode === "machine") {
+          machineTargetCues = [];
+          machineTargetStatus = "idle";
+          machineErrorCode = "";
+          sendCommand("setMachineTarget", {
+            language: preferences.targetLanguage
+          });
+        } else {
+          humanTargetCues = [];
+          humanTargetTrack = null;
+          humanTargetStatus = "loading";
+          pageErrorCode = "";
+          if (preferences.targetTrackId) {
+            sendCommand("setTargetTrack", {
+              trackId: preferences.targetTrackId,
+              language: preferences.targetLanguage
+            });
+          } else {
+            sendCommand("setTargetLanguage", {
+              language: preferences.targetLanguage
+            });
+          }
+        }
+        renderTranslationState();
+        ensureMachineTranslation();
       }
       if (preferences.playbackRate !== previousRate) {
         sendCommand("setPlaybackRate", { value: preferences.playbackRate });
       }
       renderCurrentCue();
+      updateTranslationOptions();
       if (persist) {
         savePreferences();
       }
@@ -486,6 +775,15 @@
         seekToCue(index, true);
       },
       onSourceChange(trackId) {
+        abortMachineRequest();
+        sourceCues = [];
+        humanTargetCues = [];
+        machineTargetCues = [];
+        sourceStatus = "loading";
+        humanTargetStatus = "idle";
+        machineTargetStatus = "idle";
+        ccEnabled = false;
+        renderTranslationState();
         sendCommand("setSourceTrack", { trackId });
       },
       onPreferencesChange(partial) {
@@ -538,21 +836,25 @@
       const sourceSelect = root?.querySelector(
         "select[aria-label=\"Originalspur\"]"
       );
-      const targetSelect = root?.querySelector(
+      legacyTargetSelect = root?.querySelector(
         "select[aria-label=\"Zielsprache\"]"
       );
-      if (!root || !sourceSelect || !targetSelect) {
+      if (!root || !sourceSelect || !legacyTargetSelect) {
         return;
       }
       settingsAdapted = true;
       root.classList.add("llm-netflix-root");
       const sourceRow = replaceRowLabel(sourceSelect,
         "Netflix-Untertitelspur");
-      replaceRowLabel(targetSelect, "Menschliche Zielspur");
+      const legacyTargetRow = replaceRowLabel(
+        legacyTargetSelect, "Übersetzungssprache"
+      );
+      legacyTargetRow.hidden = true;
+      legacyTargetRow.setAttribute("aria-hidden", "true");
       const showTarget = root.querySelector(
         "input[aria-label=\"Übersetzung anzeigen\"]"
       );
-      replaceRowLabel(showTarget, "Menschliche Übersetzung anzeigen");
+      replaceRowLabel(showTarget, "Übersetzung anzeigen");
       const unavailableHuman = root.querySelector(
         "input[aria-label*=\"nicht verfügbar\"]"
       );
@@ -563,7 +865,7 @@
         ".llm-export-body .llm-setting-row > span:first-child"
       )) {
         if (label.textContent.includes("Maschinelle")) {
-          label.textContent = "Menschliche Übersetzung einschließen";
+          label.textContent = "Übersetzung einschließen";
         }
       }
       const catalog = [...root.querySelectorAll(".llm-info-link")].find(
@@ -577,7 +879,22 @@
       audioSelect.className = "llm-select";
       audioSelect.setAttribute("aria-label", "Netflix-Audiospur");
       audioSelect.addEventListener("change", onAudioChange);
-      const audioRow = makeSettingRow("Netflix-Audiospur", audioSelect);
+      const audioRow = makeSettingRow("Audiosprache", audioSelect);
+
+      translationSelect = document.createElement("select");
+      translationSelect.className = "llm-select llm-netflix-translation-select";
+      translationSelect.setAttribute(
+        "aria-label", "Netflix-Übersetzungssprache"
+      );
+      translationSelect.addEventListener("change", onTranslationChange);
+      const translationControl = document.createElement("div");
+      translationControl.className = "llm-netflix-translation-control";
+      translationHint = document.createElement("small");
+      translationHint.className = "llm-netflix-provider-hint";
+      translationControl.append(translationSelect, translationHint);
+      const translationRow = makeSettingRow(
+        "Übersetzungssprache", translationControl
+      );
 
       rateSelect = document.createElement("select");
       rateSelect.className = "llm-select";
@@ -591,49 +908,87 @@
       rateSelect.value = String(preferences.playbackRate);
       rateSelect.addEventListener("change", onRateChange);
       const rateRow = makeSettingRow("Wiedergabegeschwindigkeit", rateSelect);
-      sourceRow?.after(audioRow, rateRow);
-      updateTargetOptions(targetSelect);
+      sourceRow?.after(audioRow, translationRow, rateRow);
+      updateTranslationOptions();
       updateAudioOptions();
     }
 
     function trackLabel(track) {
-      const suffix = track.isNone ? "Aus" : track.isForced ? "Forced" :
-        track.isClosedCaptions ? "CC" : "Untertitel";
-      return track.isNone ? "Aus" : `${track.label || track.language} · ${suffix}`;
+      const suffix = track.isNone ? "Aus" : track.isForced ? "Erzwungen" :
+        track.isClosedCaptions ? "CC" : "Nicht-CC";
+      const original = track.id === selectedTrackId ? " · Original" : "";
+      return track.isNone ? "Aus" :
+        `${track.label || track.language}${original} · ${suffix}`;
     }
 
-    function updateTargetOptions(targetSelect = document.querySelector(
-      "#lingualayer-minimal-root select[aria-label=\"Zielsprache\"]"
-    )) {
-      if (!targetSelect) {
+    function humanTranslationLabel(track) {
+      const parts = [track.label || track.language];
+      if (track.id === selectedTrackId) {
+        parts.push("Original");
+      }
+      parts.push("Menschlich");
+      parts.push(track.isClosedCaptions ? "CC" :
+        track.isForced ? "Erzwungen" : "Nicht-CC");
+      return parts.join(" · ");
+    }
+
+    function updateTranslationOptions() {
+      if (!translationSelect) {
         return;
       }
-      const byLanguage = new Map();
-      for (const track of tracks) {
-        if (!track.isNone && !track.isForced && !byLanguage.has(track.language)) {
-          byLanguage.set(track.language, track);
-        }
-      }
-      if (!byLanguage.has(preferences.targetLanguage)) {
-        byLanguage.set(preferences.targetLanguage, {
-          language: preferences.targetLanguage,
-          label: preferences.targetLanguage
-        });
-      }
-      const signature = [...byLanguage].map(([language, track]) =>
-        `${language}|${track.label}`).join(";");
-      if (targetSelect.dataset.netflixSignature !== signature) {
+      const provider = translationProvider(machineProviderId);
+      const humanTracks = tracks.filter((track) => !track.isNone);
+      const signature = [
+        selectedTrackId,
+        preferences.translationMode,
+        preferences.targetLanguage,
+        preferences.targetTrackId,
+        provider?.id || "unconfigured",
+        ...humanTracks.map((track) => [
+          track.id, track.label, track.language, track.isClosedCaptions,
+          track.isForced
+        ].join("|"))
+      ].join(";");
+      if (translationSelect.dataset.netflixSignature !== signature) {
         const fragment = document.createDocumentFragment();
-        for (const [language, track] of byLanguage) {
+        const humanGroup = document.createElement("optgroup");
+        humanGroup.label = "Menschliche Netflix-Spuren";
+        for (const track of humanTracks) {
           const option = document.createElement("option");
-          option.value = language;
-          option.textContent = `${track.label || language} (${language})`;
-          fragment.append(option);
+          option.value = `human:${track.id}`;
+          option.textContent = humanTranslationLabel(track);
+          humanGroup.append(option);
         }
-        targetSelect.replaceChildren(fragment);
-        targetSelect.dataset.netflixSignature = signature;
+        fragment.append(humanGroup);
+        const machineGroup = document.createElement("optgroup");
+        machineGroup.label = provider ?
+          `Maschinell · Provider ${provider.id}` :
+          "Maschinell · nicht verfügbar (kein Provider)";
+        for (const [language, label] of MACHINE_LANGUAGES) {
+          const option = document.createElement("option");
+          option.value = `machine:${language}`;
+          option.textContent = `${label} · Maschinell${provider ? "" :
+            " · Nicht verfügbar"}`;
+          option.disabled = !provider;
+          machineGroup.append(option);
+        }
+        fragment.append(machineGroup);
+        translationSelect.replaceChildren(fragment);
+        translationSelect.dataset.netflixSignature = signature;
       }
-      targetSelect.value = preferences.targetLanguage;
+      const preferredHumanId = tracks.some((track) =>
+        track.id === preferences.targetTrackId) ? preferences.targetTrackId : "";
+      const humanId = preferredHumanId || humanTargetTrack?.id ||
+        tracks.find((track) => !track.isNone &&
+          core.sameLanguage(track.language, preferences.targetLanguage))?.id || "";
+      translationSelect.value = preferences.translationMode === "machine" ?
+        `machine:${preferences.targetLanguage}` : `human:${humanId}`;
+      if (translationHint) {
+        translationHint.textContent = provider ?
+          `Maschinelle Übersetzung verfügbar über ${provider.id}.` :
+          "Maschinelle Übersetzung nicht verfügbar: kein Provider konfiguriert.";
+        translationHint.dataset.available = String(Boolean(provider));
+      }
     }
 
     function updateAudioOptions() {
@@ -648,7 +1003,8 @@
           const option = document.createElement("option");
           option.value = track.id;
           option.textContent = `${track.label || track.language}${
-            track.isCommentary ? " · Audiodeskription/Kommentar" : ""}`;
+            track.isNative ? " · Original" : ""}${track.isCommentary ?
+            " · Audiodeskription/Kommentar" : ""}`;
           fragment.append(option);
         }
         audioSelect.replaceChildren(fragment);
@@ -658,7 +1014,42 @@
     }
 
     function onAudioChange() {
+      abortMachineRequest();
+      machineTargetCues = [];
+      machineTargetStatus = "idle";
+      machineErrorCode = "";
+      renderTranslationState();
       sendCommand("setAudioTrack", { trackId: audioSelect.value });
+    }
+
+    function onTranslationChange() {
+      const value = String(translationSelect.value || "");
+      if (value.startsWith("human:")) {
+        const track = tracks.find((candidate) =>
+          candidate.id === value.slice("human:".length));
+        if (!track) {
+          updateTranslationOptions();
+          return;
+        }
+        applyPreferences({
+          translationMode: "human",
+          targetLanguage: track.language,
+          targetTrackId: track.id
+        }, true);
+        return;
+      }
+      if (value.startsWith("machine:")) {
+        if (!translationProvider()) {
+          ui.showToast("Maschinelle Übersetzung ist nicht konfiguriert");
+          updateTranslationOptions();
+          return;
+        }
+        applyPreferences({
+          translationMode: "machine",
+          targetLanguage: value.slice("machine:".length),
+          targetTrackId: ""
+        }, true);
+      }
     }
 
     function onRateChange() {
@@ -714,15 +1105,6 @@
       if (!item || !videoId || item.videoId !== videoId || !playerReady) {
         return;
       }
-      if (item.targetLanguage &&
-        preferences.targetLanguage !== item.targetLanguage) {
-        const command = `language:${item.targetLanguage}`;
-        if (pendingSavedCommand !== command) {
-          pendingSavedCommand = command;
-          applyPreferences({ targetLanguage: item.targetLanguage }, true);
-        }
-        return;
-      }
       if (item.sourceTrackId && selectedTrackId !== item.sourceTrackId) {
         if (tracks.some((track) => track.id === item.sourceTrackId)) {
           requestSavedTrack(`source:${item.sourceTrackId}`, "setSourceTrack", {
@@ -740,16 +1122,38 @@
         return;
       }
       if (item.targetTrackId && targetTrack?.id !== item.targetTrackId) {
-        if (tracks.some((track) => track.id === item.targetTrackId)) {
-          requestSavedTrack(`target:${item.targetTrackId}`, "setTargetTrack", {
-            trackId: item.targetTrackId,
-            language: item.targetLanguage
-          });
+        const machineTarget = item.targetTrackType === "machine" ||
+          item.targetTrackId.startsWith("machine:");
+        if (machineTarget) {
+          const [, savedProviderId] = item.targetTrackId.split(":");
+          if (translationProvider(savedProviderId)) {
+            machineProviderId = savedProviderId;
+          }
+          const command = `machine:${item.targetLanguage}`;
+          if (pendingSavedCommand !== command) {
+            pendingSavedCommand = command;
+            applyPreferences({
+              translationMode: "machine",
+              targetLanguage: item.targetLanguage,
+              targetTrackId: ""
+            }, true);
+          }
+        } else if (tracks.some((track) => track.id === item.targetTrackId)) {
+          const command = `target:${item.targetTrackId}`;
+          if (pendingSavedCommand !== command) {
+            pendingSavedCommand = command;
+            applyPreferences({
+              translationMode: "human",
+              targetLanguage: item.targetLanguage,
+              targetTrackId: item.targetTrackId
+            }, true);
+          }
         }
         return;
       }
       pendingSavedCommand = "";
       if (isPlaybackBlocked() || sourceStatus !== "ready" ||
+        (item.targetTrackId && targetStatus !== "ready") ||
         !displayCues.length) {
         return;
       }
@@ -771,14 +1175,14 @@
       videoId = String(message.videoId || "");
       generation = Math.max(0, Number(message.generation) || 0);
       playerReady = Boolean(message.playerReady);
-      playbackState = ["main-waiting", "ad-blocked", "main-ready"].includes(
-        message.playbackState
-      ) ? message.playbackState : "main-waiting";
+      playbackState = [
+        "main-waiting", "main-stabilizing", "ad-blocked", "main-ready"
+      ].includes(message.playbackState) ? message.playbackState : "main-waiting";
       sourceStatus = validStatuses.has(message.sourceStatus) ?
         message.sourceStatus : "error";
-      targetStatus = validStatuses.has(message.targetStatus) ?
+      humanTargetStatus = validStatuses.has(message.targetStatus) ?
         message.targetStatus : "error";
-      errorCode = String(message.errorCode || "").slice(0, 120);
+      pageErrorCode = String(message.errorCode || "").slice(0, 120);
       tracks = (Array.isArray(message.tracks) ? message.tracks : [])
         .slice(0, 500).map(normalizeTextTrack).filter(Boolean);
       audioTracks = (Array.isArray(message.audioTracks) ?
@@ -788,14 +1192,15 @@
       selectedAudioTrackId = String(message.selectedAudioTrackId || "")
         .slice(0, 160);
       sourceTrack = normalizeTextTrack(message.sourceTrack);
-      targetTrack = normalizeTextTrack(message.targetTrack);
+      humanTargetTrack = normalizeTextTrack(message.targetTrack);
       audioTrack = normalizeAudioTrack(message.audioTrack);
       sourceCues = normalizeCues(message.sourceCues);
-      targetCues = normalizeCues(message.targetCues);
+      humanTargetCues = normalizeCues(message.targetCues);
       metadata = message.metadata && typeof message.metadata === "object" ?
         { ...message.metadata } : {};
       ccEnabled = Boolean(message.ccEnabled && sourceTrack &&
         !sourceTrack.isNone && sourceStatus === "ready" && sourceCues.length);
+      syncEffectiveTranslation();
       updateClock(message);
       ui.setTracks(tracks.map((track) => ({
         ...track,
@@ -805,9 +1210,10 @@
       ui.setStatus(sourceStatus, targetStatus, errorCode);
       ui.setAutoPause(autoPauseEnabled, ccEnabled && !isPlaybackBlocked());
       adaptSettingsForNetflix();
-      updateTargetOptions();
+      updateTranslationOptions();
       updateAudioOptions();
       refreshDisplayCues(changedVideo || currentCueIndex >= displayCues.length);
+      ensureMachineTranslation();
       restorePendingSavedOpen();
     }
 
@@ -817,9 +1223,9 @@
         return;
       }
       playerReady = Boolean(message.playerReady);
-      playbackState = ["main-waiting", "ad-blocked", "main-ready"].includes(
-        message.playbackState
-      ) ? message.playbackState : playbackState;
+      playbackState = [
+        "main-waiting", "main-stabilizing", "ad-blocked", "main-ready"
+      ].includes(message.playbackState) ? message.playbackState : playbackState;
       updateClock(message);
       restorePendingSavedOpen();
     }
@@ -842,6 +1248,8 @@
         if (shouldConnect) {
           sendCommand("connect", {
             targetLanguage: preferences.targetLanguage,
+            targetMode: preferences.translationMode,
+            targetTrackId: preferences.targetTrackId,
             playbackRate: preferences.playbackRate
           });
         }
@@ -1014,6 +1422,8 @@
         if (pageReady) {
           sendCommand("connect", {
             targetLanguage: preferences.targetLanguage,
+            targetMode: preferences.translationMode,
+            targetTrackId: preferences.targetTrackId,
             playbackRate: preferences.playbackRate
           });
         }
@@ -1029,6 +1439,7 @@
         return;
       }
       sendCommand("disconnect");
+      abortMachineRequest();
       disposed = true;
       pageReady = false;
       window.cancelAnimationFrame(animationFrame);
@@ -1036,6 +1447,7 @@
       window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("click", onSavedNavigation, true);
       audioSelect?.removeEventListener("change", onAudioChange);
+      translationSelect?.removeEventListener("change", onTranslationChange);
       rateSelect?.removeEventListener("change", onRateChange);
       uiFactory.syncNativeCaptionVisibility(document, null);
       ui.destroy();

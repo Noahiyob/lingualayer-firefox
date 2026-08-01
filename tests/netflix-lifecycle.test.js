@@ -25,6 +25,7 @@ function pageHarness(options = {}) {
   let playbackRate = 1;
   let reloadCount = 0;
   let isAd = Boolean(options.isAd);
+  let playerAd = Boolean(options.playerAd);
   let sessionIds = [...(options.sessionIds || ["watch-main"])];
 
   const textTracks = [
@@ -76,6 +77,9 @@ function pageHarness(options = {}) {
   const player = {
     getMovieId() {
       return movieId;
+    },
+    isAdPlaying() {
+      return playerAd;
     },
     getTimedTextTrackList() {
       return textTracks;
@@ -344,8 +348,12 @@ function pageHarness(options = {}) {
     fetchCalls,
     get activeAudioId() { return activeAudioId; },
     get activeTextId() { return activeTextId; },
+    get currentTimeMs() { return currentTimeMs; },
+    set currentTimeMs(value) { currentTimeMs = Number(value); },
     get isAd() { return isAd; },
     set isAd(value) { isAd = Boolean(value); },
+    get playerAd() { return playerAd; },
+    set playerAd(value) { playerAd = Boolean(value); },
     get movieId() { return movieId; },
     set movieId(value) {
       movieId = String(value);
@@ -461,12 +469,143 @@ test("subtitles load when an initial Netflix ad ends", async () => {
 
   harness.isAd = false;
   await harness.poll();
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 0);
+  await harness.poll();
   const ready = harness.posted.filter((message) =>
     message.type === "lingualayer-netflix-state" &&
     message.playbackState === "main-ready" &&
     message.sourceStatus === "ready" && message.targetStatus === "ready").at(-1);
   assert.ok(ready);
   assert.equal(harness.fetchCalls.length, 2);
+});
+
+test("Netflix player ad state blocks even without an advertisement DOM node", async () => {
+  const harness = pageHarness({ playerAd: true });
+  harness.captureManifest();
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 0);
+  assert.equal(harness.diagnostics().adBlocked, true);
+
+  harness.playerAd = false;
+  await harness.poll();
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 0);
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 2);
+});
+
+test("consecutive Netflix ads remain one blocked pod until three clean polls", async () => {
+  const harness = pageHarness({ isAd: true });
+  harness.captureManifest();
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  await harness.poll();
+
+  harness.isAd = false;
+  await harness.poll();
+  await harness.poll();
+  harness.isAd = true;
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 0);
+  assert.equal(harness.diagnostics().adEpoch, 1);
+
+  harness.isAd = false;
+  await harness.poll();
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 0);
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 2);
+  assert.equal(harness.diagnostics().adBlocked, false);
+});
+
+test("a Netflix mid-roll keeps cues and never publishes ad time", async () => {
+  const harness = pageHarness();
+  harness.captureManifest();
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  await harness.poll();
+  const fetchCount = harness.fetchCalls.length;
+  const lastFilmClock = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-clock").at(-1);
+  assert.equal(lastFilmClock.currentTimeMs, 1100);
+
+  harness.currentTimeMs = 250;
+  harness.isAd = true;
+  await harness.poll();
+  const blocked = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.playbackState === "ad-blocked").at(-1);
+  assert.equal(blocked.sourceCues[0].text, "Source line");
+  assert.equal(blocked.targetCues[0].text, "Target line");
+  assert.equal(blocked.currentTimeMs, 1100);
+  assert.equal(harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-clock").at(-1).currentTimeMs, 1100);
+
+  harness.currentTimeMs = 4300;
+  harness.isAd = false;
+  await harness.poll();
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, fetchCount);
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, fetchCount);
+  assert.equal(harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-clock").at(-1).currentTimeMs, 4300);
+});
+
+test("an ad aborts in-flight Netflix subtitle requests without visible errors", async () => {
+  const harness = pageHarness({ deferFetch: true });
+  harness.captureManifest();
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  await harness.poll();
+  assert.equal(harness.pendingFetches.length, 1);
+
+  harness.isAd = true;
+  await harness.poll();
+  assert.equal(harness.pendingFetches.length, 0);
+  const blockedStates = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.playbackState === "ad-blocked");
+  assert.equal(blockedStates.length > 0, true);
+  assert.equal(blockedStates.some((message) =>
+    message.sourceStatus === "error" || message.targetStatus === "error"), false);
+  assert.equal(blockedStates.at(-1).errorCode, "");
+});
+
+test("a mid-roll resumes only an interrupted Netflix target load", async () => {
+  const harness = pageHarness({ deferFetch: true });
+  harness.captureManifest();
+  harness.command("connect", { targetLanguage: "en", playbackRate: 1 });
+  harness.resolveNextFetch("Source before ad");
+  await harness.settle();
+  assert.equal(harness.pendingFetches.length, 1);
+  assert.match(harness.pendingFetches[0].url, /\/en\.vtt/);
+  const interruptedTarget = harness.pendingFetches[0].signal;
+
+  harness.isAd = true;
+  await harness.poll();
+  assert.equal(interruptedTarget.aborted, true);
+  const blocked = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.playbackState === "ad-blocked").at(-1);
+  assert.equal(blocked.sourceStatus, "ready");
+  assert.equal(blocked.sourceCues[0].text, "Source before ad");
+
+  harness.isAd = false;
+  await harness.poll();
+  await harness.poll();
+  assert.equal(harness.pendingFetches.length, 0);
+  await harness.poll();
+  assert.equal(harness.pendingFetches.length, 1);
+  assert.match(harness.pendingFetches[0].url, /\/en\.vtt/);
+  assert.equal(harness.fetchCalls.length, 3,
+    "the completed source must not be requested again");
+  harness.resolveNextFetch("Target after ad");
+  await harness.settle();
+  const ready = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.sourceStatus === "ready" && message.targetStatus === "ready").at(-1);
+  assert.equal(ready.sourceCues[0].text, "Source before ad");
+  assert.equal(ready.targetCues[0].text, "Target after ad");
 });
 
 test("Netflix page runtime delegates every player control to videoPlayer", async () => {
@@ -611,8 +750,56 @@ test("track switches abort in-flight Netflix subtitle requests immediately", asy
   await harness.settle();
 
   const audioSwitchSignal = harness.fetchCalls.at(-1).signal;
-  harness.command("disconnect");
+  harness.command("setTargetTrack", { trackId: "text-de", language: "de" });
   assert.equal(audioSwitchSignal.aborted, true);
+  await harness.settle();
+
+  const humanTargetSignal = harness.fetchCalls.at(-1).signal;
+  harness.command("setMachineTarget", { language: "es" });
+  assert.equal(humanTargetSignal.aborted, true);
+  await harness.settle();
+
+  const machineTargetSignal = harness.fetchCalls.at(-1).signal;
+  harness.command("disconnect");
+  assert.equal(machineTargetSignal.aborted, true);
+});
+
+test("machine target mode keeps Netflix human target requests disabled", async () => {
+  const harness = pageHarness();
+  harness.captureManifest();
+  harness.command("connect", {
+    targetLanguage: "es",
+    targetMode: "machine",
+    playbackRate: 1
+  });
+  await harness.poll();
+  assert.equal(harness.fetchCalls.length, 1);
+  assert.equal(harness.sessionValues.get(
+    "lingualayerNetflixPreferredTextLocale"
+  ), undefined);
+  let state = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.targetMode === "machine" && message.sourceStatus === "ready").at(-1);
+  assert.ok(state);
+  assert.equal(state.targetTrack, null);
+  assert.equal(state.targetStatus, "idle");
+  assert.deepEqual(state.targetCues, []);
+
+  harness.command("setTargetTrack", { trackId: "text-en", language: "en" });
+  await harness.settle();
+  assert.equal(harness.fetchCalls.length, 2);
+
+  harness.command("setMachineTarget", { language: "es" });
+  await harness.settle();
+  state = harness.posted.filter((message) =>
+    message.type === "lingualayer-netflix-state" &&
+    message.targetMode === "machine" && message.sourceStatus === "ready").at(-1);
+  assert.ok(state);
+  assert.equal(state.targetTrack, null);
+  assert.equal(state.targetStatus, "idle");
+  assert.deepEqual(state.targetCues, []);
+  assert.equal(harness.fetchCalls.length, 2,
+    "the cached source is reused and no human target is fetched");
 });
 
 test("a late response is discarded as soon as the Netflix movie changes", async () => {

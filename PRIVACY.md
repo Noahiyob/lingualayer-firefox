@@ -15,7 +15,8 @@ are stored locally as well.
 
 JSON and CSV files are created only after the user presses an export command.
 LinguaLayer does not access encrypted media, EME/CDM traffic, license requests,
-audio data or video data. The provider interface is explicitly marked as not
-configured and is not called by the active runtime. Machine translation, NLP,
-ASR, dictionary and TTS therefore make no requests. There is no background
-network path or server synchronization.
+audio data or video data. No provider is bundled or configured by default. If a
+translation provider is explicitly registered, the Netflix runtime passes that
+provider the selected source cues, source/target languages and local playback
+context; its own privacy terms then apply. NLP, ASR, dictionary and TTS remain
+unused. There is no background synchronization path.

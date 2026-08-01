@@ -39,6 +39,8 @@
   ];
   const defaults = Object.freeze({
     targetLanguage: "en",
+    translationMode: "human",
+    targetTrackId: "",
     subtitleSize: 24,
     targetSubtitleSize: 18,
     autoPause: false,
@@ -253,6 +255,9 @@
     const rate = Number(value.playbackRate);
     return {
       targetLanguage,
+      translationMode: value.translationMode === "machine" ?
+        "machine" : "human",
+      targetTrackId: shortText(value.targetTrackId, 160),
       subtitleSize: steppedSize(value.subtitleSize, 16, 42,
         defaults.subtitleSize),
       targetSubtitleSize: steppedSize(value.targetSubtitleSize, 14, 40,

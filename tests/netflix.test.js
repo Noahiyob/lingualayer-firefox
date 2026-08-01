@@ -330,6 +330,18 @@ test("provider registry exposes only explicitly registered capabilities", async 
       return request.cues.map((cue) => ({ ...cue, text: `T:${cue.text}` }));
     }
   });
+  providerContext.LLNetflixProviders.registry.register("runtime-test", {
+    async translateCues(request) {
+      return request.cues;
+    }
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(
+    providerContext.LLNetflixProviders.runtimeStatus
+  )), {
+    configured: true,
+    code: "PROVIDERS_CONFIGURED",
+    capabilities: ["translation"]
+  });
   const response = await registry.invoke("translation", {
     cues: [{ startMs: 0, endMs: 1000, text: "hello" }]
   });

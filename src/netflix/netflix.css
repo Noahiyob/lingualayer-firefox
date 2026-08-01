@@ -7,7 +7,141 @@ html.llm-panel-open .watch-video--player-view {
 
 #lingualayer-minimal-root.llm-netflix-root .llm-panel {
   right: 0;
-  border-left-color: #4b4b4b;
+  width: clamp(340px, var(--llm-panel-preferred-width, 27vw), 410px);
+  border-color: #34383d;
+  border-right: 0;
+  background: #121416;
+  box-shadow: -8px 0 24px rgb(0 0 0 / 55%);
+  font-size: 13px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-toolbar {
+  min-height: 39px;
+  border-bottom-color: #30343a;
+  background: #191c20;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-tab {
+  padding: 0 8px;
+  color: #aeb4bc;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+#lingualayer-minimal-root.llm-netflix-root
+  .llm-tab[aria-selected="true"] {
+  border-bottom-color: #e1b84b;
+  background: #22262b;
+  color: #fff;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-toolbar-actions .llm-icon {
+  width: 31px;
+  height: 31px;
+  color: #c9cdd2;
+  font-size: 18px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-status {
+  padding: 5px 9px;
+  border-bottom-color: #2a2e33;
+  background: #15181b;
+  color: #9da4ad;
+  font-size: 10px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-transcript,
+#lingualayer-minimal-root.llm-netflix-root .llm-words,
+#lingualayer-minimal-root.llm-netflix-root .llm-saved {
+  padding: 4px;
+  scrollbar-color: #4a5058 #17191c;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-cue {
+  margin-bottom: 2px;
+  border-radius: 3px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-cue:hover {
+  background: #1d2125;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-cue.active {
+  border-color: #75632e;
+  background: #29271d;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-cue-main {
+  padding: 6px 5px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-cue-target {
+  color: #bdc8d4;
+  font-size: 11px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-settings-dialog {
+  width: min(820px, calc(100vw - 40px));
+  border-color: #3b4046;
+  background: #17191c;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-dialog-header {
+  min-height: 46px;
+  border-bottom-color: #32363c;
+  background: #1b1e22;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-settings-body {
+  grid-template-columns: 215px minmax(0, 1fr);
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-settings-aside {
+  padding: 14px;
+  border-right-color: #30343a;
+  background: #121416;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-settings-main {
+  padding: 14px 17px 19px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-settings-section-title {
+  margin-top: 12px;
+  border-bottom-color: #30343a;
+  color: #e7e9ec;
+  font-size: 12px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-setting-row {
+  min-height: 35px;
+  color: #c5c9ce;
+  font-size: 11px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-select {
+  min-height: 28px;
+  border-color: #474d54;
+  background: #101214;
+  color: #f0f1f2;
+}
+
+#lingualayer-minimal-root.llm-netflix-root
+  .llm-netflix-translation-control {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+#lingualayer-minimal-root.llm-netflix-root .llm-netflix-provider-hint {
+  color: #8f969f;
+  font-size: 9px;
+  line-height: 1.25;
+}
+
+#lingualayer-minimal-root.llm-netflix-root
+  .llm-netflix-provider-hint[data-available="true"] {
+  color: #9fc5a8;
 }
 
 #lingualayer-minimal-root.llm-netflix-root .llm-netflix-setting +
@@ -39,6 +173,10 @@ html.llm-native-captions-hidden [class*="timed-text" i] {
 
   #lingualayer-minimal-root.llm-netflix-root .llm-panel {
     width: min(380px, 100vw);
-    background: rgb(24 24 24 / 96%);
+    background: rgb(18 20 22 / 97%);
+  }
+
+  #lingualayer-minimal-root.llm-netflix-root .llm-settings-body {
+    grid-template-columns: 1fr;
   }
 }

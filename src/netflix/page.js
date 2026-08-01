@@ -23,6 +23,7 @@
   const MAX_VTT_BYTES = 25 * 1024 * 1024;
   const MAX_MANIFESTS = 24;
   const MAX_CUE_CACHE_ENTRIES = 48;
+  const STABLE_MAIN_POLLS = 3;
   const TARGET_LOCALE_KEY = "lingualayerNetflixPreferredTextLocale";
   const HYDRATION_PREFIX = "lingualayerNetflixHydration|";
 
@@ -36,10 +37,17 @@
   let reloadTimer = 0;
   let targetLanguage = "en";
   let targetTrackId = "";
+  let targetMode = "human";
   let preferredTextLocale = readSession(TARGET_LOCALE_KEY);
   let lastMetadataSignature = "";
   let currentSnapshot = null;
   let currentState = emptyState();
+  let adBlocked = false;
+  let adEpoch = 0;
+  let stableMainPolls = 0;
+  let stabilizingContextKey = "";
+  let resumeLoadAfterAd = false;
+  let resumedFromAd = false;
 
   function isWatchPage() {
     return /^\/watch\/[^/?#]+\/?$/.test(location.pathname);
@@ -185,6 +193,7 @@
       selectedAudioTrackId: "",
       sourceTrack: null,
       targetTrack: null,
+      targetMode,
       audioTrack: null,
       sourceCues: [],
       targetCues: [],
@@ -332,10 +341,64 @@
     };
   }
 
-  function advertisementVisible() {
-    return Boolean(document.querySelector(
+  function visibleElement(element) {
+    if (!element || element.hidden ||
+      element.getAttribute?.("aria-hidden") === "true") {
+      return false;
+    }
+    try {
+      if (element.getClientRects?.().length) {
+        return true;
+      }
+      const rect = element.getBoundingClientRect?.();
+      return rect ? rect.width > 0 && rect.height > 0 : true;
+    } catch {
+      return true;
+    }
+  }
+
+  function playerAdvertisementVisible(player) {
+    for (const method of [
+      "isAdPlaying", "getIsAdPlaying", "isPlayingAd", "getIsAdvertisement"
+    ]) {
+      if (call(player, method) === true) {
+        return true;
+      }
+    }
+    const adState = call(player, "getAdState");
+    if (adState === true || /^(?:ad|advertisement|commercial)$/i.test(
+      String(adState || "")
+    )) {
+      return true;
+    }
+    for (const method of ["getPlaybackType", "getVideoType", "getContentType"]) {
+      const value = String(call(player, method) || "").toLocaleLowerCase();
+      if (/^(?:ad|ads|advertisement|commercial)$/.test(value) ||
+        /(?:^|[-_])ad(?:[-_]|$)|advert/.test(value)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function advertisementVisible(player = null) {
+    if (playerAdvertisementVisible(player)) {
+      return true;
+    }
+    const elements = document.querySelectorAll?.([
+      "[data-uia=\"player-advertisement\"]",
+      "[data-uia=\"player-ad-break\"]",
+      "[data-uia=\"skip-ad\"]",
+      "[data-uia*=\"advertisement\" i]",
+      "[data-uia*=\"ad-break\" i]"
+    ].join(", ")) || [];
+    if (Array.from(elements).some(visibleElement)) {
+      return true;
+    }
+    const fallback = document.querySelector?.(
       "[data-uia*=\"advertisement\" i], [data-uia*=\"ad-break\" i]"
-    ));
+    );
+    return visibleElement(fallback);
   }
 
   function readSnapshot() {
@@ -344,6 +407,7 @@
       return null;
     }
     const { player } = context;
+    const isAd = advertisementVisible(player);
     const movieId = playerMovieId(player);
     if (!movieId) {
       return null;
@@ -363,11 +427,11 @@
     );
     const sourceTrack = core.matchTrack(activeText, textTracks) || activeText;
     const audioTrack = core.matchTrack(activeAudio, audioTracks) || activeAudio;
-    const exactTarget = targetTrackId ? textTracks.find((track) =>
-      track.id === targetTrackId && !track.isNone && !track.isForced) : null;
-    const targetTrack = exactTarget || core.selectHumanTarget(
-      textTracks, targetLanguage, sourceTrack
-    );
+    const exactTarget = targetMode === "human" && targetTrackId ?
+      textTracks.find((track) => track.id === targetTrackId && !track.isNone) :
+      null;
+    const targetTrack = targetMode === "human" ? exactTarget ||
+      core.selectHumanTarget(textTracks, targetLanguage, sourceTrack) : null;
     const currentTimeMs = Math.max(0, Number(call(player, "getCurrentTime")) || 0);
     const durationMs = Math.max(0, Number(call(player, "getDuration")) ||
       Number(manifest?.durationMs) || 0);
@@ -390,6 +454,7 @@
       playerAudioTrackId: activeAudio?.id || "",
       sourceTrack,
       targetTrack,
+      targetMode,
       audioTrack,
       metadata: titleMetadata(manifest, movieId),
       currentTimeMs,
@@ -397,7 +462,7 @@
       paused,
       playing,
       playbackRate,
-      isAd: advertisementVisible()
+      isAd
     };
   }
 
@@ -419,7 +484,7 @@
       snapshot.playerAudioTrackId || "none",
       targetLanguage,
       targetTrackId || "auto",
-      snapshot.isAd ? "ad" : "main",
+      targetMode,
       manifestKey
     ].join("|");
   }
@@ -433,16 +498,20 @@
     const activeAudio = context ? call(context.player, "getAudioTrack") : null;
     const textId = activeText ? playerTrack(activeText, "text").id : "";
     const audioId = activeAudio ? playerTrack(activeAudio, "audio").id : "";
-    const current = Boolean(context &&
+    const sameContent = Boolean(context &&
       playerMovieId(context.player) === snapshot.movieId &&
       textId === snapshot.playerTextTrackId &&
-      audioId === snapshot.playerAudioTrackId &&
-      advertisementVisible() === snapshot.isAd);
-    if (!current) {
+      audioId === snapshot.playerAudioTrackId);
+    if (!sameContent) {
       activeContextKey = "";
       window.setTimeout(poll, 0);
+      return false;
     }
-    return current;
+    if (adBlocked || advertisementVisible(context.player)) {
+      window.setTimeout(poll, 0);
+      return false;
+    }
+    return true;
   }
 
   function codedError(code) {
@@ -538,13 +607,14 @@
       videoId: snapshot.movieId,
       generation,
       playerReady: true,
-      playbackState: snapshot.isAd ? "ad-blocked" : "main-ready",
+      playbackState: "main-ready",
       tracks: publicTracks(snapshot),
       audioTracks: publicAudioTracks(snapshot),
       selectedTrackId: snapshot.sourceTrack?.id || "",
       selectedAudioTrackId: snapshot.audioTrack?.id || "",
       sourceTrack: core.publicTextTrack(snapshot.sourceTrack),
       targetTrack: core.publicTextTrack(snapshot.targetTrack),
+      targetMode: snapshot.targetMode,
       audioTrack: core.publicAudioTrack(snapshot.audioTrack),
       metadata: snapshot.metadata,
       durationMs: snapshot.durationMs,
@@ -598,19 +668,13 @@
       playing: snapshot.playing,
       playbackRate: snapshot.playbackRate,
       playerReady: true,
-      playbackState: snapshot.isAd ? "ad-blocked" : "main-ready"
+      playbackState: "main-ready"
     }, "*");
   }
 
   async function loadContext(snapshot, expectedGeneration, signal) {
     const source = snapshot.sourceTrack;
     if (!source || source.isNone) {
-      currentState.sourceStatus = "idle";
-      currentState.targetStatus = "idle";
-      postState();
-      return;
-    }
-    if (snapshot.isAd) {
       currentState.sourceStatus = "idle";
       currentState.targetStatus = "idle";
       postState();
@@ -632,7 +696,11 @@
       return;
     }
     try {
-      const sourceCues = await fetchWebVtt(source, snapshot.movieId, signal);
+      const retainedSource = currentState.sourceTrack?.id === source.id &&
+        currentState.sourceStatus === "ready" && currentState.sourceCues.length ?
+        currentState.sourceCues : null;
+      const sourceCues = retainedSource ||
+        await fetchWebVtt(source, snapshot.movieId, signal);
       if (!ownsLoad(snapshot, expectedGeneration, signal)) {
         return;
       }
@@ -654,8 +722,11 @@
 
     const target = snapshot.targetTrack;
     if (!target) {
-      currentState.targetStatus = "error";
-      currentState.errorCode = "TARGET_NOT_AVAILABLE";
+      currentState.targetCues = [];
+      currentState.targetStatus = snapshot.targetMode === "machine" ?
+        "idle" : "error";
+      currentState.errorCode = snapshot.targetMode === "machine" ?
+        "" : "TARGET_NOT_AVAILABLE";
       postState();
       return;
     }
@@ -706,13 +777,20 @@
     loadController = new AbortController();
     activeContextKey = key;
     generation += 1;
+    const preserveSource = currentState.videoId === snapshot.movieId &&
+      currentState.sourceTrack?.id === snapshot.sourceTrack?.id &&
+      currentState.audioTrack?.id === snapshot.audioTrack?.id &&
+      currentState.sourceStatus === "ready" && currentState.sourceCues.length;
+    const retainedSourceCues = preserveSource ? currentState.sourceCues : [];
     currentState = stateFromSnapshot(snapshot);
     currentState.generation = generation;
-    currentState.sourceStatus = snapshot.sourceTrack?.isNone ? "idle" : "loading";
-    currentState.targetStatus = snapshot.sourceTrack?.isNone ? "idle" : "loading";
+    currentState.sourceStatus = snapshot.sourceTrack?.isNone ? "idle" :
+      preserveSource ? "ready" : "loading";
+    currentState.targetStatus = snapshot.sourceTrack?.isNone ||
+      snapshot.targetMode === "machine" ? "idle" : "loading";
     currentState.errorCode = snapshot.manifest ? "" :
       "NETFLIX_MANIFEST_PENDING";
-    currentState.sourceCues = [];
+    currentState.sourceCues = retainedSourceCues;
     currentState.targetCues = [];
     postState();
     loadContext(snapshot, generation, loadController.signal).catch(() => {});
@@ -732,6 +810,11 @@
     }
     activeContextKey = "";
     currentSnapshot = null;
+    adBlocked = false;
+    stableMainPolls = 0;
+    stabilizingContextKey = "";
+    resumeLoadAfterAd = false;
+    resumedFromAd = false;
     generation += 1;
     currentState = emptyState();
     currentState.generation = generation;
@@ -746,13 +829,100 @@
     currentState.paused = snapshot.paused;
     currentState.playing = snapshot.playing;
     currentState.playbackRate = snapshot.playbackRate;
-    currentState.playbackState = snapshot.isAd ? "ad-blocked" : "main-ready";
+    currentState.playbackState = "main-ready";
     const signature = nativeJson(snapshot.metadata);
     if (signature !== lastMetadataSignature) {
       lastMetadataSignature = signature;
       currentState.metadata = snapshot.metadata;
       postState();
     }
+  }
+
+  function neutralizeInterruptedLoad() {
+    const interrupted = currentState.sourceStatus === "loading" ||
+      currentState.targetStatus === "loading";
+    if (currentState.sourceStatus === "loading") {
+      currentState.sourceStatus = currentState.sourceCues.length ?
+        "ready" : "idle";
+    }
+    if (currentState.targetStatus === "loading") {
+      currentState.targetStatus = currentState.targetCues.length ?
+        "ready" : "idle";
+    }
+    if (interrupted) {
+      currentState.errorCode = "";
+    }
+    return interrupted;
+  }
+
+  function enterAdBlocked(snapshot = null) {
+    if (!adBlocked) {
+      adBlocked = true;
+      adEpoch += 1;
+      stableMainPolls = 0;
+      stabilizingContextKey = "";
+      resumeLoadAfterAd = neutralizeInterruptedLoad();
+      loadController?.abort();
+      loadController = null;
+      if (reloadTimer) {
+        window.clearTimeout(reloadTimer);
+        reloadTimer = 0;
+      }
+    } else {
+      stableMainPolls = 0;
+      stabilizingContextKey = "";
+    }
+    currentState.playerReady = Boolean(snapshot?.player || currentState.playerReady);
+    currentState.playbackState = "ad-blocked";
+    currentState.paused = true;
+    currentState.playing = false;
+    postState();
+  }
+
+  function stableMainContext(snapshot) {
+    if (snapshot.isAd) {
+      enterAdBlocked(snapshot);
+      return false;
+    }
+    if (!adBlocked) {
+      return true;
+    }
+    const key = contextKey(snapshot);
+    if (stabilizingContextKey === key) {
+      stableMainPolls += 1;
+    } else {
+      stabilizingContextKey = key;
+      stableMainPolls = 1;
+    }
+    currentState.playerReady = true;
+    currentState.playbackState = "main-stabilizing";
+    currentState.paused = true;
+    currentState.playing = false;
+    if (stableMainPolls < STABLE_MAIN_POLLS) {
+      postState();
+      return false;
+    }
+    adBlocked = false;
+    stableMainPolls = 0;
+    stabilizingContextKey = "";
+    currentState.playbackState = "main-ready";
+    resumedFromAd = true;
+    return true;
+  }
+
+  function resumeContextLoad(snapshot) {
+    loadController?.abort();
+    loadController = new AbortController();
+    if (currentState.sourceStatus !== "ready") {
+      currentState.sourceStatus = snapshot.sourceTrack?.isNone ? "idle" : "loading";
+    }
+    if (currentState.targetStatus !== "ready") {
+      currentState.targetStatus = snapshot.sourceTrack?.isNone ||
+        snapshot.targetMode === "machine" ? "idle" : "loading";
+    }
+    currentState.errorCode = "";
+    postState();
+    loadContext(snapshot, generation, loadController.signal).catch(() => {});
   }
 
   function poll() {
@@ -765,15 +935,31 @@
     }
     const snapshot = readSnapshot();
     if (!snapshot) {
+      if (advertisementVisible() || adBlocked) {
+        enterAdBlocked();
+        return;
+      }
       resetPlaybackContext(true);
+      return;
+    }
+    if (!stableMainContext(snapshot)) {
       return;
     }
     currentSnapshot = snapshot;
     const key = contextKey(snapshot);
     if (key !== activeContextKey) {
       beginContext(snapshot, key);
+      resumeLoadAfterAd = false;
+    } else if (resumeLoadAfterAd) {
+      resumeLoadAfterAd = false;
+      updateLiveState(snapshot);
+      resumeContextLoad(snapshot);
     } else {
       updateLiveState(snapshot);
+    }
+    if (resumedFromAd) {
+      resumedFromAd = false;
+      postState();
     }
     postClock(snapshot);
   }
@@ -816,6 +1002,23 @@
     }
   }
 
+  function invalidateTargetSelection() {
+    loadController?.abort();
+    loadController = null;
+    if (reloadTimer) {
+      window.clearTimeout(reloadTimer);
+      reloadTimer = 0;
+    }
+    activeContextKey = "";
+    currentState.targetCues = [];
+    currentState.targetTrack = null;
+    currentState.targetMode = targetMode;
+    currentState.targetStatus = targetMode === "machine" ? "idle" : "loading";
+    currentState.errorCode = "";
+    postState();
+    poll();
+  }
+
   function playbackCommand(message) {
     const context = playerContext();
     const player = context?.player;
@@ -853,11 +1056,18 @@
       if (!wasConnected) {
         targetTrackId = "";
       }
+      targetMode = message.targetMode === "machine" ? "machine" : "human";
+      const requestedTrackId = String(message.targetTrackId || "").trim();
+      if (targetMode === "human" && requestedTrackId) {
+        targetTrackId = requestedTrackId;
+      }
       const requestedLanguage = String(message.targetLanguage || "").trim();
       if (requestedLanguage) {
         targetLanguage = requestedLanguage;
-        preferredTextLocale = requestedLanguage;
-        writeSession(TARGET_LOCALE_KEY, requestedLanguage);
+        if (targetMode === "human") {
+          preferredTextLocale = requestedLanguage;
+          writeSession(TARGET_LOCALE_KEY, requestedLanguage);
+        }
       }
       if (Number.isFinite(Number(message.playbackRate))) {
         setPlaybackRate(message.playbackRate);
@@ -881,27 +1091,38 @@
       setAudioTrack(String(message.trackId || ""));
     } else if (message.action === "setTargetLanguage") {
       const requested = String(message.language || "").trim();
-      if (requested && (requested !== targetLanguage || targetTrackId)) {
-        resetPlaybackContext(true);
+      if (requested && (requested !== targetLanguage || targetTrackId ||
+        targetMode !== "human")) {
         targetLanguage = requested;
         targetTrackId = "";
+        targetMode = "human";
         preferredTextLocale = requested;
         writeSession(TARGET_LOCALE_KEY, requested);
-        poll();
+        invalidateTargetSelection();
       }
     } else if (message.action === "setTargetTrack") {
       const requestedId = String(message.trackId || "").trim();
       const requestedLanguage = String(message.language || "").trim();
       if (requestedId && (requestedId !== targetTrackId ||
-        (requestedLanguage && requestedLanguage !== targetLanguage))) {
-        resetPlaybackContext(true);
+        (requestedLanguage && requestedLanguage !== targetLanguage) ||
+        targetMode !== "human")) {
         targetTrackId = requestedId;
+        targetMode = "human";
         if (requestedLanguage) {
           targetLanguage = requestedLanguage;
           preferredTextLocale = requestedLanguage;
           writeSession(TARGET_LOCALE_KEY, requestedLanguage);
         }
-        poll();
+        invalidateTargetSelection();
+      }
+    } else if (message.action === "setMachineTarget") {
+      const requestedLanguage = String(message.language || "").trim();
+      if (requestedLanguage && (targetMode !== "machine" ||
+        requestedLanguage !== targetLanguage)) {
+        targetMode = "machine";
+        targetTrackId = "";
+        targetLanguage = requestedLanguage;
+        invalidateTargetSelection();
       }
     } else if (message.action === "setPlaybackRate") {
       setPlaybackRate(message.value);
@@ -961,6 +1182,9 @@
         manifestSignatureCount: manifestSignatures.size,
         cueCacheCount: cueCache.size,
         currentMovieId: currentSnapshot?.movieId || "",
+        adBlocked,
+        adEpoch,
+        stableMainPolls,
         sourceCueCount: currentState.sourceCues.length,
         targetCueCount: currentState.targetCues.length
       });

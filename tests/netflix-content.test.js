@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers";
 import vm from "node:vm";
 
 const coreSource = await readFile("src/netflix/core.js", "utf8");
+const providersSource = await readFile("src/netflix/providers.js", "utf8");
 const storageSource = await readFile("src/netflix/storage.js", "utf8");
 const uiSource = await readFile("src/minimal/ui.js", "utf8");
 const contentSource = await readFile("src/netflix/content.js", "utf8");
@@ -426,7 +427,8 @@ function contentHarness(options = {}) {
   const clipboardWrites = [];
   const sessionValues = options.sessionValues || new Map();
   const stored = {
-    lingualayerNetflixPhrases: options.savedPhrases || []
+    lingualayerNetflixPhrases: options.savedPhrases || [],
+    ...(options.settings ? { lingualayerNetflixSettings: options.settings } : {})
   };
   let nextId = 1;
   let now = 100;
@@ -458,6 +460,7 @@ function contentHarness(options = {}) {
   }
 
   const sandbox = {
+    AbortController,
     document: documentRef,
     location: locationRef,
     navigator: {
@@ -530,6 +533,13 @@ function contentHarness(options = {}) {
   sandbox.globalThis = sandbox;
   const context = vm.createContext(sandbox);
   vm.runInContext(coreSource, context);
+  vm.runInContext(providersSource, context);
+  if (options.translationProvider) {
+    context.LLNetflixProviders.registry.register(
+      options.translationProvider.id || "test-translation",
+      options.translationProvider.provider
+    );
+  }
   vm.runInContext(storageSource, context);
   vm.runInContext(uiSource, context);
   const originalCreate = context.LLMinimalUI.create;
@@ -625,7 +635,8 @@ function contentHarness(options = {}) {
   function state(overrides = {}) {
     const sourceId = overrides.selectedTrackId || "text-de";
     const audioId = overrides.selectedAudioTrackId || "audio-de";
-    const targetId = overrides.targetTrackId || "text-en";
+    const targetId = Object.hasOwn(overrides, "targetTrackId") ?
+      overrides.targetTrackId : "text-en";
     const tracks = [
       { id: "text-de", language: "de", label: "Deutsch",
         kind: "subtitles", rawTrackType: "subtitles", hydrated: true },
@@ -651,8 +662,10 @@ function contentHarness(options = {}) {
       playerReady: overrides.playerReady ?? true,
       playbackState: overrides.playbackState || "main-ready",
       sourceStatus: overrides.sourceStatus || "ready",
-      targetStatus: overrides.targetStatus || "ready",
-      errorCode: "",
+      targetStatus: Object.hasOwn(overrides, "targetStatus") ?
+        overrides.targetStatus : "ready",
+      errorCode: overrides.errorCode || "",
+      targetMode: overrides.targetMode || "human",
       tracks,
       audioTracks,
       selectedTrackId: sourceId,
@@ -663,7 +676,7 @@ function contentHarness(options = {}) {
       sourceCues: overrides.sourceCues || [
         { startMs: 1000, endMs: 3000, text: "Quelle" }
       ],
-      targetCues: overrides.targetCues || [
+      targetCues: Object.hasOwn(overrides, "targetCues") ? overrides.targetCues : [
         { startMs: 1000, endMs: 3000, text: "Target" }
       ],
       metadata: { videoTitle: "Episode", packageId: "package-100" },
@@ -740,6 +753,145 @@ test("Netflix content mounts the real panel and synchronizes its overlay", async
   assert.equal(panel.hidden, false);
 });
 
+test("Netflix settings expose exact human variants and disabled machine targets", async () => {
+  const harness = contentHarness();
+  await harness.settle();
+  harness.ready();
+  harness.state();
+
+  const root = harness.document.getElementById("lingualayer-minimal-root");
+  const audio = root.querySelector("select[aria-label=\"Netflix-Audiospur\"]");
+  const source = root.querySelector("select[aria-label=\"Originalspur\"]");
+  const translation = root.querySelector(
+    "select[aria-label=\"Netflix-Übersetzungssprache\"]"
+  );
+  assert.ok(audio);
+  assert.ok(source);
+  assert.ok(translation);
+  const options = translation.querySelectorAll("option");
+  assert.equal(options.some((option) => option.value === "human:text-fr"), true);
+  assert.equal(options.some((option) => option.value === "human:text-fr-cc"), true);
+  assert.match(options.find((option) =>
+    option.value === "human:text-fr").textContent, /Menschlich.*Nicht-CC/);
+  assert.match(options.find((option) =>
+    option.value === "human:text-fr-cc").textContent, /Menschlich.*CC/);
+  const machine = options.filter((option) =>
+    option.value.startsWith("machine:"));
+  assert.ok(machine.length >= 35);
+  assert.equal(machine.every((option) => option.disabled), true);
+  assert.match(root.querySelector(".llm-netflix-provider-hint").textContent,
+    /nicht verfügbar.*kein Provider/i);
+
+  translation.value = "human:text-fr-cc";
+  translation.emit("change");
+  assert.equal(harness.posted.at(-1).action, "setTargetTrack");
+  assert.equal(harness.posted.at(-1).trackId, "text-fr-cc");
+  assert.equal(root.querySelector(".llm-cue-target").textContent, "");
+  harness.state({ sequence: 2, generation: 2,
+    targetTrackId: "text-fr-cc", targetCues: [
+      { startMs: 1000, endMs: 3000, text: "Cible CC" }
+    ] });
+  assert.equal(root.querySelector(".llm-cue-target").textContent, "Cible CC");
+});
+
+test("Netflix machine translation uses the provider and discards stale languages", async () => {
+  const calls = [];
+  const pending = [];
+  const harness = contentHarness({
+    translationProvider: {
+      id: "local-provider",
+      provider: {
+        translateCues(request) {
+          calls.push(request);
+          return new Promise((resolve) => pending.push({ request, resolve }));
+        }
+      }
+    }
+  });
+  await harness.settle();
+  harness.ready();
+  harness.state();
+  harness.runFrame();
+  const translation = harness.document.querySelector(
+    "select[aria-label=\"Netflix-Übersetzungssprache\"]"
+  );
+
+  translation.value = "machine:es";
+  translation.emit("change");
+  await harness.settle();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].platform, "netflix");
+  assert.equal(calls[0].sourceLanguage, "de");
+  assert.equal(calls[0].targetLanguage, "es");
+  assert.equal(calls[0].cues[0].text, "Quelle");
+  assert.equal(harness.posted.some((message) =>
+    message.action === "setMachineTarget" && message.language === "es"), true);
+
+  translation.value = "machine:fr";
+  translation.emit("change");
+  await harness.settle();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].signal.aborted, true);
+  pending[0].resolve([{ index: 0, text: "ALT" }]);
+  pending[1].resolve([{ index: 0, text: "Nouveau" }]);
+  await harness.settle();
+  assert.equal(harness.document.querySelector(".llm-cue-target").textContent,
+    "Nouveau");
+
+  translation.value = "machine:es";
+  translation.emit("change");
+  await harness.settle();
+  assert.equal(calls.length, 3);
+  pending[2].resolve([{ index: 0, text: "Nuevo" }]);
+  await harness.settle();
+  translation.value = "machine:fr";
+  translation.emit("change");
+  await harness.settle();
+  assert.equal(calls.length, 3, "the completed French cues should come from cache");
+  assert.equal(harness.document.querySelector(".llm-cue-target").textContent,
+    "Nouveau");
+});
+
+test("Netflix ads abort provider work and stabilization does not restart it", async () => {
+  const calls = [];
+  const harness = contentHarness({
+    translationProvider: {
+      id: "local-provider",
+      provider: {
+        translateCues(request) {
+          calls.push(request);
+          return new Promise(() => {});
+        }
+      }
+    }
+  });
+  await harness.settle();
+  harness.ready();
+  harness.state();
+  harness.runFrame();
+  const translation = harness.document.querySelector(
+    "select[aria-label=\"Netflix-Übersetzungssprache\"]"
+  );
+  translation.value = "machine:es";
+  translation.emit("change");
+  await harness.settle();
+  assert.equal(calls.length, 1);
+
+  harness.state({ sequence: 2, playbackState: "ad-blocked",
+    targetTrackId: null, targetStatus: "idle", targetCues: [] });
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(harness.document.querySelector(".llm-overlay")
+    .classList.contains("visible"), false);
+  harness.state({ sequence: 3, playbackState: "main-stabilizing",
+    targetTrackId: null, targetStatus: "idle", targetCues: [] });
+  await harness.settle();
+  assert.equal(calls.length, 1);
+  harness.state({ sequence: 4, playbackState: "main-ready",
+    targetTrackId: null, targetStatus: "idle", targetCues: [] });
+  await harness.settle();
+  assert.equal(calls.length, 2);
+});
+
 test("Netflix content shortcuts and route lifecycle use the page protocol", async () => {
   const harness = contentHarness();
   await harness.settle();
@@ -790,23 +942,20 @@ test("opening a saved Netflix phrase restores every track before seeking", async
   };
 
   harness.uiCallbacks.onSavedCueClick(saved);
-  assert.equal(harness.posted.at(-1).action, "setTargetLanguage");
-
-  harness.state({ sequence: 2, generation: 2, targetTrackId: "text-fr" });
   assert.equal(harness.posted.at(-1).action, "setSourceTrack");
   assert.equal(harness.posted.at(-1).trackId, "text-en");
 
-  harness.state({ sequence: 3, generation: 3, selectedTrackId: "text-en",
+  harness.state({ sequence: 2, generation: 2, selectedTrackId: "text-en",
     targetTrackId: "text-fr" });
   assert.equal(harness.posted.at(-1).action, "setAudioTrack");
   assert.equal(harness.posted.at(-1).trackId, "audio-en");
 
-  harness.state({ sequence: 4, generation: 4, selectedTrackId: "text-en",
+  harness.state({ sequence: 3, generation: 3, selectedTrackId: "text-en",
     selectedAudioTrackId: "audio-en", targetTrackId: "text-fr" });
   assert.equal(harness.posted.at(-1).action, "setTargetTrack");
   assert.equal(harness.posted.at(-1).trackId, "text-fr-cc");
 
-  harness.state({ sequence: 5, generation: 5, selectedTrackId: "text-en",
+  harness.state({ sequence: 4, generation: 4, selectedTrackId: "text-en",
     selectedAudioTrackId: "audio-en", targetTrackId: "text-fr-cc" });
   const tail = harness.posted.slice(-2);
   assert.deepEqual(tail.map((message) => message.action), ["seek", "play"]);
@@ -850,6 +999,6 @@ test("cross-episode saved navigation persists the pending track reference", asyn
   await resumed.settle();
   resumed.ready();
   resumed.state({ videoId: "200" });
-  assert.equal(resumed.posted.at(-1).action, "setTargetLanguage");
-  assert.equal(resumed.posted.at(-1).language, "fr");
+  assert.equal(resumed.posted.at(-1).action, "setSourceTrack");
+  assert.equal(resumed.posted.at(-1).trackId, "text-en");
 });
