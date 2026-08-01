@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  if (window.top !== window || location.pathname !== "/watch") {
+  if (window.top !== window) {
     return;
   }
 
@@ -12,16 +12,31 @@
     previousContentRuntime.dispose();
   }
 
-  const ext = globalThis.browser || globalThis.chrome;
-  const parser = globalThis.LLMinimalYouTubeParser;
-  const storage = globalThis.LLMinimalStorage;
-  const uiFactory = globalThis.LLMinimalUI;
-  const runtimeVersion = "1.1.0";
+  const runtimeVersion = "1.2.0";
   const randomId = () => Array.from(
     crypto.getRandomValues(new Uint8Array(16)),
     (value) => value.toString(16).padStart(2, "0")
   ).join("");
-  const instanceId = randomId();
+  const coordinatorInstanceId = randomId();
+  let activeRuntime = null;
+  let routeTimer = 0;
+  let coordinatorDisposed = false;
+
+  function isWatchPage() {
+    return location.pathname === "/watch" &&
+      Boolean(new URL(location.href).searchParams.get("v"));
+  }
+
+  function startWatchRuntime() {
+    if (coordinatorDisposed || activeRuntime || !isWatchPage()) {
+      return;
+    }
+
+  const ext = globalThis.browser || globalThis.chrome;
+  const parser = globalThis.LLMinimalYouTubeParser;
+  const storage = globalThis.LLMinimalStorage;
+  const uiFactory = globalThis.LLMinimalUI;
+  const instanceId = coordinatorInstanceId;
   const nonce = randomId();
   const validStatuses = new Set(["idle", "loading", "ready", "error"]);
 
@@ -42,10 +57,13 @@
   let autoPauseEnabled = preferences.autoPause;
   let pausedCueIndex = -1;
   let ccEnabled = false;
+  let playbackState = "main-waiting";
+  let playbackBlocked = true;
   let animationFrame = 0;
   let pageRuntimeReady = false;
   let storageQueue = Promise.resolve();
   let disposed = false;
+  let watchRuntime = null;
   const injectedScripts = new Set();
 
   function sendCommand(detail, allowBeforeReady = false) {
@@ -61,9 +79,25 @@
   }
 
   function currentVideo() {
-    return document.querySelector(
-      "#movie_player video.html5-main-video, #movie_player video"
-    );
+    const moviePlayer = document.querySelector("#movie_player");
+    if (!moviePlayer || moviePlayer.closest?.("ytd-miniplayer") ||
+      moviePlayer.classList?.contains("ytp-player-minimized")) {
+      return null;
+    }
+    const video = moviePlayer.querySelector?.("video.html5-main-video") ||
+      moviePlayer.querySelector?.("video") || null;
+    if (!video || (typeof moviePlayer.contains === "function" &&
+      !moviePlayer.contains(video)) || video.closest?.("ytd-miniplayer")) {
+      return null;
+    }
+    return video;
+  }
+
+  function isPlaybackBlocked() {
+    const moviePlayer = document.querySelector("#movie_player");
+    return Boolean(playbackBlocked ||
+      moviePlayer?.classList?.contains("ad-showing") ||
+      moviePlayer?.classList?.contains("ad-interrupting"));
   }
 
   function sourceLanguage() {
@@ -111,11 +145,15 @@
   }
 
   function renderCurrentCue() {
-    const cue = currentCueIndex >= 0 ? displayCues[currentCueIndex] : null;
+    const blocked = isPlaybackBlocked();
+    const cue = !blocked && currentCueIndex >= 0 ?
+      displayCues[currentCueIndex] : null;
     ui.setActive(currentCueIndex);
-    const overlayVisible = ui.renderCaption(cue, ccEnabled);
+    const overlayVisible = ui.renderCaption(
+      cue, ccEnabled && !blocked
+    );
     uiFactory.syncNativeCaptionVisibility(document, {
-      ccEnabled,
+      ccEnabled: ccEnabled && !blocked,
       sourceCueCount: sourceCues.length,
       sourceStatus,
       overlayVisible,
@@ -124,7 +162,7 @@
   }
 
   function refreshDisplayCues(resetIndex = false) {
-    const video = currentVideo();
+    const video = isPlaybackBlocked() ? null : currentVideo();
     const sourceDisplayCues = parser.createDisplayCues(sourceCues, []);
     displayCues = decorateDisplayCues(
       uiFactory.pairDisplayCues(sourceDisplayCues, targetCues)
@@ -153,6 +191,9 @@
   }
 
   function seekToCue(index, playAfterSeek = false) {
+    if (isPlaybackBlocked()) {
+      return;
+    }
     const cue = displayCues[index];
     const video = currentVideo();
     if (!cue || !video) {
@@ -308,7 +349,7 @@
     preferences = storage.normalizeSettings({ ...preferences, ...partial });
     autoPauseEnabled = preferences.autoPause;
     ui.setPreferences(preferences);
-    ui.setAutoPause(autoPauseEnabled, ccEnabled);
+    ui.setAutoPause(autoPauseEnabled, ccEnabled && !isPlaybackBlocked());
     renderCurrentCue();
     if (preferences.targetLanguage !== previousTarget) {
       targetCues = [];
@@ -341,6 +382,9 @@
       copyPhrase(index, mode);
     },
     onSavedCueClick(item) {
+      if (isPlaybackBlocked()) {
+        return;
+      }
       const video = currentVideo();
       if (!video) {
         return;
@@ -389,6 +433,14 @@
     }
     const changedVideo = message.videoId !== videoId ||
       Number(message.generation) !== generation;
+    const nextPlaybackState = [
+      "main-waiting", "ad-blocked", "main-stabilizing", "main-ready"
+    ].includes(message.playbackState) ? message.playbackState :
+      (message.isAd ? "ad-blocked" : "main-ready");
+    const nextPlaybackBlocked = Boolean(message.adBlocked) ||
+      nextPlaybackState !== "main-ready";
+    const playbackChanged = nextPlaybackState !== playbackState ||
+      nextPlaybackBlocked !== playbackBlocked;
     videoId = String(message.videoId || "");
     generation = Math.max(0, Number(message.generation) || 0);
     tracks = normalizeTracks(message.tracks);
@@ -400,9 +452,13 @@
     targetStatus = validStatuses.has(message.targetStatus) ?
       message.targetStatus : "error";
     errorCode = String(message.errorCode || "").slice(0, 96);
+    playbackState = nextPlaybackState;
+    playbackBlocked = nextPlaybackBlocked;
     ui.setTracks(tracks, selectedTrackId);
     ui.setStatus(sourceStatus, targetStatus, errorCode);
-    refreshDisplayCues(changedVideo || currentCueIndex >= displayCues.length);
+    ui.setAutoPause(autoPauseEnabled, ccEnabled && !isPlaybackBlocked());
+    refreshDisplayCues(changedVideo || playbackChanged ||
+      currentCueIndex >= displayCues.length);
   }
 
   function onPageMessage(event) {
@@ -449,21 +505,29 @@
     if (disposed) {
       return;
     }
-    const video = currentVideo();
+    const blocked = isPlaybackBlocked();
+    const video = blocked ? null : currentVideo();
     const overlayChanged = ui.ensureOverlay(video);
     let rendered = false;
     const nextCcEnabled = nativeCcEnabled();
     if (nextCcEnabled !== ccEnabled) {
       ccEnabled = nextCcEnabled;
       pausedCueIndex = -1;
-      ui.setAutoPause(autoPauseEnabled, ccEnabled);
+      ui.setAutoPause(autoPauseEnabled, ccEnabled && !blocked);
       if (!ccEnabled) {
         currentCueIndex = -1;
       }
       renderCurrentCue();
       rendered = true;
     }
-    if (video && ccEnabled && displayCues.length) {
+    if (blocked) {
+      if (currentCueIndex !== -1) {
+        currentCueIndex = -1;
+        pausedCueIndex = -1;
+        renderCurrentCue();
+        rendered = true;
+      }
+    } else if (video && ccEnabled && displayCues.length) {
       const timeMs = video.currentTime * 1000;
       const currentCue = currentCueIndex >= 0 ?
         displayCues[currentCueIndex] : null;
@@ -503,8 +567,9 @@
       return;
     }
     const key = event.key.toLocaleLowerCase();
-    const video = currentVideo();
-    const liveIndex = video && displayCues.length ?
+    const blocked = isPlaybackBlocked();
+    const video = blocked ? null : currentVideo();
+    const liveIndex = !blocked && video && displayCues.length ?
       parser.cueIndexForTimeAction(
         displayCues, video.currentTime * 1000, "current"
       ) : -1;
@@ -514,6 +579,9 @@
         event.preventDefault();
         event.stopPropagation();
       }
+      return;
+    }
+    if (blocked && ["a", "s", "d", "r"].includes(key)) {
       return;
     }
     const sizeDirection = key === "+" || key === "=" ? 1 : key === "-" ? -1 : 0;
@@ -625,33 +693,76 @@
     animationFrame = 0;
     window.removeEventListener("message", onPageMessage);
     window.removeEventListener("keydown", onKeyDown, true);
-    window.removeEventListener("pagehide", onPageHide);
     for (const scriptNode of injectedScripts) {
       scriptNode.remove();
     }
     injectedScripts.clear();
     uiFactory.syncNativeCaptionVisibility(document, null);
     ui.destroy();
-    if (window.__LINGUALAYER_MINIMAL_CONTENT_RUNTIME__?.instanceId ===
-      instanceId) {
-      delete window.__LINGUALAYER_MINIMAL_CONTENT_RUNTIME__;
+    if (activeRuntime === watchRuntime) {
+      activeRuntime = null;
     }
   }
 
-  function onPageHide() {
-    dispose();
-  }
-
-  window.__LINGUALAYER_MINIMAL_CONTENT_RUNTIME__ = Object.freeze({
+  watchRuntime = Object.freeze({
     version: runtimeVersion,
     instanceId,
     dispose
   });
+  activeRuntime = watchRuntime;
   ui.mount();
   ui.setPreferences(preferences);
   ui.setAutoPause(autoPauseEnabled, false);
-  window.addEventListener("pagehide", onPageHide, { once: true });
   loadLocalState();
   injectPageRuntime();
   animationFrame = window.requestAnimationFrame(tick);
+  }
+
+  function syncRoute() {
+    routeTimer = 0;
+    if (coordinatorDisposed) {
+      return;
+    }
+    if (isWatchPage()) {
+      startWatchRuntime();
+    } else {
+      activeRuntime?.dispose();
+    }
+  }
+
+  function scheduleRouteSync() {
+    if (routeTimer) {
+      window.clearTimeout(routeTimer);
+    }
+    routeTimer = window.setTimeout(syncRoute, 0);
+  }
+
+  function disposeCoordinator() {
+    if (coordinatorDisposed) {
+      return;
+    }
+    coordinatorDisposed = true;
+    if (routeTimer) {
+      window.clearTimeout(routeTimer);
+      routeTimer = 0;
+    }
+    activeRuntime?.dispose();
+    document.removeEventListener("yt-navigate-start", scheduleRouteSync);
+    document.removeEventListener("yt-navigate-finish", scheduleRouteSync);
+    window.removeEventListener("pagehide", disposeCoordinator);
+    if (window.__LINGUALAYER_MINIMAL_CONTENT_RUNTIME__?.instanceId ===
+      coordinatorInstanceId) {
+      delete window.__LINGUALAYER_MINIMAL_CONTENT_RUNTIME__;
+    }
+  }
+
+  window.__LINGUALAYER_MINIMAL_CONTENT_RUNTIME__ = Object.freeze({
+    version: runtimeVersion,
+    instanceId: coordinatorInstanceId,
+    dispose: disposeCoordinator
+  });
+  document.addEventListener("yt-navigate-start", scheduleRouteSync);
+  document.addEventListener("yt-navigate-finish", scheduleRouteSync);
+  window.addEventListener("pagehide", disposeCoordinator, { once: true });
+  syncRoute();
 })();

@@ -11,6 +11,10 @@
   }
 
   const runtimeVersion = "1.2.0";
+  const STABLE_MAIN_POLLS = 3;
+  const NO_CAPTION_POLLS = 6;
+  const TARGET_RECOVERY_DELAY_MS = 45_000;
+  const MAX_TIMER_DELAY_MS = 2_147_483_647;
   const previousRuntime = window.__LINGUALAYER_MINIMAL_RUNTIME__;
   let oldInstanceDisposed = false;
   if (previousRuntime && typeof previousRuntime.dispose === "function") {
@@ -28,6 +32,7 @@
   let selectedTrackId = "";
   let requestedSourceTrackId = "";
   let targetLanguage = "en";
+  let targetGeneration = 0;
   let sourceCues = [];
   let targetCues = [];
   let sourceStatus = "idle";
@@ -36,12 +41,27 @@
   let activeController = null;
   let activeJobKey = "";
   let completedJobKey = "";
+  let targetRecoveryTimer = 0;
+  let targetRecoveryKey = "";
+  let targetRecoveryDue = false;
+  let targetRecoveryUsedKey = "";
+  let targetRecoveryRunningKey = "";
   let sourceLoadedKey = "";
   let potVideoId = "";
   let potValue = "";
   let lastStateSignature = "";
   let disposed = false;
   let pageReady = false;
+  let isAd = false;
+  let adBlocked = false;
+  let adEpoch = 0;
+  let playbackState = "main-waiting";
+  let stablePollCount = 0;
+  let stabilizingKey = "";
+  let confirmedContextKey = "";
+  let confirmedPlayerIdentity = 0;
+  let noCaptionPollCount = 0;
+  let noCaptionKey = "";
   let interval = 0;
   let pollCount = 0;
   let sourceAttempt = 0;
@@ -57,7 +77,6 @@
   let httpStatus = 0;
   let requestDurationMs = 0;
   let lastSourceBaseUrlFingerprint = "";
-  let lastContextErrorCode = "PLAYER_NOT_READY";
   let playerIds = new WeakMap();
   let nextPlayerId = 1;
 
@@ -81,7 +100,11 @@
       requestTransport: "fetch",
       httpStatus,
       bodyBytes: sourceBodyBytes,
-      requestDurationMs
+      requestDurationMs,
+      adBlocked,
+      adEpoch,
+      playbackState,
+      stablePollCount
     };
   }
 
@@ -110,6 +133,11 @@
       targetCount: targetCues.length,
       sourceStatus,
       targetStatus,
+      isAd,
+      adBlocked,
+      adEpoch,
+      playbackState,
+      stablePollCount,
       errorCode,
       sourceAttempt,
       sourceContextRefreshCount,
@@ -140,6 +168,10 @@
       targetCues,
       sourceStatus,
       targetStatus,
+      isAd,
+      adBlocked,
+      adEpoch,
+      playbackState,
       errorCode,
       ...diagnosticFields()
     }, "*");
@@ -310,33 +342,90 @@
     }
   }
 
-  function playerInAd(player) {
+  function visibleElement(element) {
+    if (!element || element.hidden ||
+      element.getAttribute?.("aria-hidden") === "true") {
+      return false;
+    }
+    try {
+      if (element.getClientRects?.().length) {
+        return true;
+      }
+      const rect = element.getBoundingClientRect?.();
+      return Boolean(rect && rect.width > 0 && rect.height > 0);
+    } catch {
+      return false;
+    }
+  }
+
+  function mainVideoFor(moviePlayer) {
+    if (!moviePlayer || moviePlayer.closest?.("ytd-miniplayer") ||
+      moviePlayer.classList?.contains("ytp-player-minimized")) {
+      return null;
+    }
+    const video = moviePlayer.querySelector?.("video.html5-main-video") ||
+      moviePlayer.querySelector?.("video") || null;
+    if (!video || (typeof moviePlayer.contains === "function" &&
+      !moviePlayer.contains(video)) || video.closest?.("ytd-miniplayer")) {
+      return null;
+    }
+    return video;
+  }
+
+  function playerInAd(player, moviePlayer) {
     if (typeof player?.getAdState === "function") {
       try {
-        return player.getAdState() !== -1;
+        const state = player.getAdState();
+        if (state !== null && state !== undefined && Number(state) !== -1) {
+          return true;
+        }
       } catch {
         return true;
       }
     }
-    const moviePlayer = document.querySelector("#movie_player");
-    return Boolean(moviePlayer?.classList?.contains("ad-showing") ||
-      moviePlayer?.classList?.contains("ad-interrupting"));
+    if (moviePlayer?.classList?.contains("ad-showing") ||
+      moviePlayer?.classList?.contains("ad-interrupting")) {
+      return true;
+    }
+    try {
+      const data = player?.getVideoData?.();
+      if (data?.isAd === true || data?.is_ad === true) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+    const adNodes = moviePlayer?.querySelectorAll?.([
+      ".ytp-ad-player-overlay",
+      ".ytp-ad-player-overlay-layout",
+      ".ytp-ad-text-overlay",
+      ".ytp-ad-preview-container",
+      ".ytp-ad-skip-button-container",
+      ".ytp-ad-overlay-container",
+      ".ytp-ad-action-interstitial",
+      ".ytp-ad-simple-ad-badge"
+    ].join(", ")) || [];
+    return Array.from(adNodes).some(visibleElement);
   }
 
-  function currentContext() {
+  function readPlayerSnapshot() {
     const currentUrlVideoId = watchVideoId();
     playerReady = false;
     responseVideoMatches = false;
     captionTrackCount = 0;
     if (!currentUrlVideoId) {
-      lastContextErrorCode = "PLAYER_NOT_READY";
-      return null;
+      return { urlVideoId: "", adSignal: false };
     }
+    const moviePlayer = document.querySelector("#movie_player");
     const player = findPlayer();
     playerReady = Boolean(player);
     if (!player) {
-      lastContextErrorCode = "PLAYER_NOT_READY";
-      return null;
+      return {
+        urlVideoId: currentUrlVideoId,
+        moviePlayer,
+        player: null,
+        adSignal: playerInAd(null, moviePlayer)
+      };
     }
     const response = playerResponse(player);
     const nextVideoId = String(response?.videoDetails?.videoId || "");
@@ -345,25 +434,38 @@
     );
     const rawTracks = rawCaptionTracks(response);
     captionTrackCount = rawTracks.length;
-    if (!nextVideoId || !responseVideoMatches) {
-      lastContextErrorCode = nextVideoId ?
-        "STALE_REQUEST" : "PLAYER_NOT_READY";
+    return {
+      urlVideoId: currentUrlVideoId,
+      moviePlayer,
+      player,
+      playerIdentity: playerIdentity(player),
+      mainVideo: mainVideoFor(moviePlayer),
+      response,
+      responseVideoId: nextVideoId,
+      responseMatches: responseVideoMatches,
+      rawTracks,
+      adSignal: playerInAd(player, moviePlayer)
+    };
+  }
+
+  function contextFromSnapshot(snapshot) {
+    if (!snapshot?.player || !snapshot.mainVideo ||
+      !snapshot.responseVideoId || !snapshot.responseMatches) {
       return null;
     }
-    if (playerInAd(player)) {
-      lastContextErrorCode = "PLAYER_NOT_READY";
+    if (snapshot.adSignal) {
       return null;
     }
-    if (!rawTracks.length || !captionModuleReady(player)) {
-      lastContextErrorCode = "TRACKS_NOT_READY";
+    const rawTracks = snapshot.rawTracks;
+    if (!rawTracks.length || !captionModuleReady(snapshot.player)) {
       return null;
     }
     const normalized = normalizeTracks(rawTracks);
-    const activeId = activeTrackId(player, normalized);
+    const activeId = activeTrackId(snapshot.player, normalized);
     const requested = normalized.some((track) =>
       track.id === requestedSourceTrackId) ? requestedSourceTrackId : "";
-    if (!requested && typeof player.getOption === "function" && !activeId) {
-      lastContextErrorCode = "TRACKS_NOT_READY";
+    if (!requested && typeof snapshot.player.getOption === "function" &&
+      !activeId) {
       return null;
     }
     const nextSelectedTrackId = requested || activeId || normalized[0]?.id || "";
@@ -372,29 +474,33 @@
     const selectedBaseUrl = rawTrackBaseUrl(rawTracks[selectedIndex]);
     if (selectedIndex < 0 || !selectedBaseUrl ||
       !allowedTimedTextUrl(selectedBaseUrl)) {
-      lastContextErrorCode = "TRACKS_NOT_READY";
       return null;
     }
-    capturePot(nextVideoId);
-    potAvailable = Boolean(potValue && potVideoId === nextVideoId);
+    capturePot(snapshot.responseVideoId);
+    potAvailable = Boolean(potValue && potVideoId === snapshot.responseVideoId);
     const trackRevision = rawTracks.map((track, index) =>
       `${trackId(track, index)}:${fingerprint(rawTrackBaseUrl(track))}`
     ).join("|");
     const recoveryKey = [
-      playerIdentity(player),
+      snapshot.playerIdentity,
       fingerprint(trackRevision),
       fingerprint(selectedBaseUrl),
       potValue ? fingerprint(potValue) : "no-pot"
     ].join("|");
-    lastContextErrorCode = "";
+    const mainVideoIdentity = playerIdentity(snapshot.mainVideo);
     return {
-      player,
-      response,
-      videoId: nextVideoId,
+      player: snapshot.player,
+      mainVideo: snapshot.mainVideo,
+      playerIdentity: snapshot.playerIdentity,
+      mainVideoIdentity,
+      response: snapshot.response,
+      videoId: snapshot.responseVideoId,
       rawTracks,
       tracks: normalized,
       selectedTrackId: nextSelectedTrackId,
-      recoveryKey
+      recoveryKey,
+      contextKey: `${snapshot.responseVideoId}|${snapshot.playerIdentity}|` +
+        `${mainVideoIdentity}|${nextSelectedTrackId}`
     };
   }
 
@@ -404,7 +510,146 @@
     activeJobKey = "";
   }
 
+  function clearTargetRecovery() {
+    if (targetRecoveryTimer) {
+      window.clearTimeout(targetRecoveryTimer);
+    }
+    targetRecoveryTimer = 0;
+    targetRecoveryKey = "";
+    targetRecoveryDue = false;
+    targetRecoveryUsedKey = "";
+    targetRecoveryRunningKey = "";
+  }
+
+  function resetStability() {
+    stablePollCount = 0;
+    stabilizingKey = "";
+    noCaptionPollCount = 0;
+    noCaptionKey = "";
+  }
+
+  function neutralizeInterruptedJob() {
+    const recoveryPending = Boolean(
+      targetRecoveryTimer || targetRecoveryDue
+    );
+    const interrupted = sourceStatus === "loading" ||
+      (targetStatus === "loading" && !recoveryPending);
+    if (sourceStatus === "loading") {
+      sourceStatus = sourceCues.length ? "ready" : "idle";
+      sourceErrorCode = "";
+    } else if (!sourceCues.length && sourceStatus === "error") {
+      sourceStatus = "idle";
+    }
+    if (targetStatus === "loading" && !recoveryPending) {
+      targetStatus = targetCues.length ? "ready" : "idle";
+    } else if (!targetCues.length && targetStatus === "error") {
+      targetStatus = "idle";
+    }
+    if (!recoveryPending) {
+      errorCode = "";
+    }
+    if (interrupted) {
+      completedJobKey = "";
+    }
+  }
+
+  function enterAdBlocked() {
+    if (adBlocked && playbackState === "ad-blocked") {
+      isAd = true;
+      postState();
+      return;
+    }
+    const newAdSignal = playbackState !== "ad-blocked";
+    isAd = true;
+    adBlocked = true;
+    playbackState = "ad-blocked";
+    if (newAdSignal) {
+      adEpoch += 1;
+    }
+    resetStability();
+    abortActiveRequest();
+    neutralizeInterruptedJob();
+    postState(true);
+  }
+
+  function noteNoCaptions(snapshot) {
+    const candidate = snapshot?.player && snapshot.mainVideo &&
+      snapshot.responseMatches && snapshot.rawTracks?.length === 0;
+    if (!candidate) {
+      noCaptionPollCount = 0;
+      noCaptionKey = "";
+      return;
+    }
+    const key = `${snapshot.urlVideoId}|${snapshot.playerIdentity}|` +
+      `${playerIdentity(snapshot.mainVideo)}`;
+    if (key === noCaptionKey) {
+      noCaptionPollCount += 1;
+    } else {
+      noCaptionKey = key;
+      noCaptionPollCount = 1;
+    }
+    if (noCaptionPollCount >= NO_CAPTION_POLLS && !sourceCues.length) {
+      sourceStatus = "error";
+      targetStatus = "idle";
+      sourceErrorCode = "NO_CAPTIONS";
+      errorCode = "NO_CAPTIONS";
+    }
+  }
+
+  function advanceMainState(snapshot) {
+    isAd = Boolean(snapshot.adSignal);
+    if (isAd) {
+      enterAdBlocked();
+      return null;
+    }
+    const context = contextFromSnapshot(snapshot);
+    if (!context) {
+      stablePollCount = 0;
+      stabilizingKey = "";
+      playbackState = adBlocked ? "main-stabilizing" : "main-waiting";
+      noteNoCaptions(snapshot);
+      postState();
+      return null;
+    }
+    noCaptionPollCount = 0;
+    noCaptionKey = "";
+    tracks = context.tracks;
+    selectedTrackId = context.selectedTrackId;
+    if (sourceErrorCode === "NO_CAPTIONS") {
+      sourceStatus = "idle";
+      sourceErrorCode = "";
+      errorCode = "";
+      completedJobKey = "";
+    }
+    if (!adBlocked && playbackState === "main-ready" &&
+      confirmedContextKey === context.contextKey) {
+      return context;
+    }
+    if (stabilizingKey === context.contextKey) {
+      stablePollCount += 1;
+    } else {
+      if (playbackState === "main-ready") {
+        abortActiveRequest();
+        neutralizeInterruptedJob();
+      }
+      stabilizingKey = context.contextKey;
+      stablePollCount = 1;
+    }
+    playbackState = "main-stabilizing";
+    if (stablePollCount < STABLE_MAIN_POLLS) {
+      postState();
+      return null;
+    }
+    adBlocked = false;
+    playbackState = "main-ready";
+    confirmedContextKey = context.contextKey;
+    confirmedPlayerIdentity = context.playerIdentity;
+    postState(true);
+    return context;
+  }
+
   function resetForVideo(nextVideoId) {
+    clearTargetRecovery();
     abortActiveRequest();
     videoId = nextVideoId;
     generation += 1;
@@ -412,6 +657,7 @@
     selectedTrackId = "";
     sourceCues = [];
     targetCues = [];
+    targetGeneration += 1;
     sourceStatus = "idle";
     targetStatus = "idle";
     errorCode = "";
@@ -420,6 +666,12 @@
     potVideoId = nextVideoId;
     potValue = "";
     potAvailable = false;
+    isAd = false;
+    adBlocked = false;
+    playbackState = "main-waiting";
+    confirmedContextKey = "";
+    confirmedPlayerIdentity = 0;
+    resetStability();
     sourceAttempt = 0;
     sourceContextRefreshCount = 0;
     sourceBaseUrlRefreshed = false;
@@ -469,16 +721,41 @@
     }
   }
 
-  function currentTrackResource(expectedVideoId, expectedTrackId,
-    role = "target") {
-    const context = currentContext();
-    if (!context) {
-      throw codedError(role === "source" ?
-        (lastContextErrorCode || "PLAYER_NOT_READY") : "STALE_REQUEST");
+  function jobContext(expectedVideoId, expectedGeneration,
+    expectedAdEpoch, expectedPlayerIdentity, signal) {
+    if (disposed || signal?.aborted || videoId !== expectedVideoId ||
+      generation !== expectedGeneration) {
+      throw codedError(adBlocked || adEpoch !== expectedAdEpoch ?
+        "STALE_AD_STATE" : "STALE_REQUEST");
     }
-    if (context.videoId !== expectedVideoId) {
+    const snapshot = readPlayerSnapshot();
+    if (snapshot.adSignal) {
+      enterAdBlocked();
+      throw codedError("STALE_AD_STATE");
+    }
+    if (adBlocked || playbackState !== "main-ready" ||
+      adEpoch !== expectedAdEpoch) {
+      throw codedError("STALE_AD_STATE");
+    }
+    const context = contextFromSnapshot(snapshot);
+    if (!context || context.videoId !== expectedVideoId ||
+      context.playerIdentity !== expectedPlayerIdentity ||
+      confirmedPlayerIdentity !== expectedPlayerIdentity) {
       throw codedError("STALE_REQUEST");
     }
+    return context;
+  }
+
+  function currentTrackResource(expectedVideoId, expectedGeneration,
+    expectedAdEpoch, expectedPlayerIdentity, expectedTrackId, signal,
+    role = "target") {
+    const context = jobContext(
+      expectedVideoId,
+      expectedGeneration,
+      expectedAdEpoch,
+      expectedPlayerIdentity,
+      signal
+    );
     const index = context.tracks.findIndex((track) =>
       track.id === expectedTrackId);
     const rawTrack = context.rawTracks[index];
@@ -555,6 +832,82 @@
     return Date.now();
   }
 
+  function retryAfterMs(value) {
+    const text = String(value || "").trim();
+    if (!text) {
+      return null;
+    }
+    const seconds = Number(text);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(MAX_TIMER_DELAY_MS, Math.round(seconds * 1000));
+    }
+    const timestamp = Date.parse(text);
+    if (!Number.isFinite(timestamp)) {
+      return null;
+    }
+    return Math.min(
+      MAX_TIMER_DELAY_MS,
+      Math.max(0, timestamp - Date.now())
+    );
+  }
+
+  function retryDelay(error, attempt, role) {
+    if (attempt <= 0) {
+      return 0;
+    }
+    if (role === "source" && [
+      "EMPTY_BODY", "PLAYER_NOT_READY", "TRACKS_NOT_READY"
+    ].includes(error.code)) {
+      return attempt === 1 ? 300 : 700;
+    }
+    if (["HTTP_403", "HTTP_429", "HTTP_OTHER", "FETCH_FAILED", "TIMEOUT"]
+      .includes(error.code)) {
+      if (Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0) {
+        return error.retryAfterMs;
+      }
+      return attempt === 1 ? 1000 : 3000;
+    }
+    return 0;
+  }
+
+  function scheduleTargetRecovery(jobKey, targetError, expected) {
+    if (targetError?.code !== "HTTP_429" ||
+      targetRecoveryUsedKey === jobKey || targetRecoveryTimer ||
+      targetRecoveryDue) {
+      return false;
+    }
+    const retryAfter = Number(targetError.retryAfterMs);
+    const delay = Number.isFinite(retryAfter) && retryAfter >= 0 ?
+      Math.max(TARGET_RECOVERY_DELAY_MS, retryAfter) :
+      TARGET_RECOVERY_DELAY_MS;
+    targetRecoveryKey = jobKey;
+    targetRecoveryUsedKey = jobKey;
+    targetRecoveryDue = false;
+    targetStatus = "loading";
+    errorCode = "TARGET_RETRY_PENDING";
+    completedJobKey = jobKey;
+    const timer = window.setTimeout(() => {
+      if (targetRecoveryTimer !== timer) {
+        return;
+      }
+      targetRecoveryTimer = 0;
+      if (disposed || videoId !== expected.videoId ||
+        generation !== expected.generation ||
+        targetGeneration !== expected.targetGeneration ||
+        targetLanguage !== expected.targetLanguage ||
+        targetRecoveryKey !== jobKey) {
+        clearTargetRecovery();
+        return;
+      }
+      targetRecoveryDue = true;
+      completedJobKey = "";
+      postState(true);
+      poll();
+    }, delay);
+    targetRecoveryTimer = timer;
+    return true;
+  }
+
   async function fetchText(url, parentSignal) {
     const controller = new AbortController();
     let timedOut = false;
@@ -574,8 +927,10 @@
       });
       status = Number(response.status || 0);
       if (!response.ok) {
-        throw codedError(response.status === 403 ? "HTTP_403" :
+        const error = codedError(response.status === 403 ? "HTTP_403" :
           response.status === 429 ? "HTTP_429" : "HTTP_OTHER");
+        error.retryAfterMs = retryAfterMs(response.headers.get("retry-after"));
+        throw error;
       }
       const declared = Number(response.headers.get("content-length") || 0);
       if (declared > 8_000_000) {
@@ -622,19 +977,26 @@
   }
 
   async function fetchTrack(expectedVideoId, expectedGeneration,
-    trackIdValue, tlang, signal, role = "target", usePotInitially = false) {
+    expectedAdEpoch, expectedPlayerIdentity, trackIdValue, tlang, signal,
+    role = "target", usePotInitially = false, maxAttempts = 3) {
     let lastError = codedError("FETCH_FAILED");
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (disposed || signal.aborted || videoId !== expectedVideoId ||
-        generation !== expectedGeneration) {
-        throw codedError("STALE_REQUEST");
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      jobContext(expectedVideoId, expectedGeneration, expectedAdEpoch,
+        expectedPlayerIdentity, signal);
+      const delay = retryDelay(lastError, attempt, role);
+      if (role === "target" && attempt > 0 &&
+        lastError.code === "HTTP_429") {
+        targetStatus = "loading";
+        errorCode = "TARGET_RETRY_PENDING";
+        postState(true);
       }
-      if (role === "source" && [
-        "EMPTY_BODY", "PLAYER_NOT_READY", "TRACKS_NOT_READY"
-      ].includes(lastError.code)) {
-        await waitForRetry(attempt === 1 ? 300 : 700, signal);
+      await waitForRetry(delay, signal);
+      jobContext(expectedVideoId, expectedGeneration, expectedAdEpoch,
+        expectedPlayerIdentity, signal);
+      if (role === "target" && errorCode === "TARGET_RETRY_PENDING") {
+        errorCode = "";
+        postState(true);
       }
-      capturePot(expectedVideoId);
       let resource = null;
       if (role === "source") {
         sourceAttempt = attempt + 1;
@@ -648,7 +1010,13 @@
       }
       try {
         resource = currentTrackResource(
-          expectedVideoId, trackIdValue, role
+          expectedVideoId,
+          expectedGeneration,
+          expectedAdEpoch,
+          expectedPlayerIdentity,
+          trackIdValue,
+          signal,
+          role
         );
         if (role === "source") {
           const nextFingerprint = fingerprint(resource.baseUrl);
@@ -672,10 +1040,8 @@
           httpStatus = result.httpStatus;
           requestDurationMs = result.requestDurationMs;
         }
-        if (disposed || signal.aborted || videoId !== expectedVideoId ||
-          generation !== expectedGeneration) {
-          throw codedError("STALE_REQUEST");
-        }
+        jobContext(expectedVideoId, expectedGeneration, expectedAdEpoch,
+          expectedPlayerIdentity, signal);
         let cues;
         try {
           cues = parser.parseJson3(result.text);
@@ -690,6 +1056,20 @@
         lastError = error?.code ? error : codedError("FETCH_FAILED");
         if (resource?.recoveryKey) {
           lastError.recoveryKey = resource.recoveryKey;
+        }
+        if (!["ABORTED", "STALE_AD_STATE", "STALE_REQUEST"]
+          .includes(lastError.code)) {
+          try {
+            jobContext(expectedVideoId, expectedGeneration, expectedAdEpoch,
+              expectedPlayerIdentity, signal);
+          } catch (staleError) {
+            lastError = staleError?.code ? staleError :
+              codedError("STALE_REQUEST");
+          }
+        }
+        if (["ABORTED", "STALE_AD_STATE", "STALE_REQUEST"]
+          .includes(lastError.code)) {
+          throw lastError;
         }
         if (role === "source") {
           if (Number.isFinite(Number(error?.bodyBytes))) {
@@ -706,7 +1086,7 @@
           sourceErrorCode = lastError.code;
           postState(true);
         }
-        if (["ABORTED", "STALE_REQUEST", "TRACK_NOT_FOUND", "URL_REJECTED",
+        if (["TRACK_NOT_FOUND", "URL_REJECTED",
           "RESPONSE_TOO_LARGE", "INVALID_JSON", "NO_CUES"]
           .includes(lastError.code)) {
           throw lastError;
@@ -727,21 +1107,39 @@
     return a === b || a.split("-")[0] === b.split("-")[0];
   }
 
-  function jobKeyFor(context, recoveryKey = context.recoveryKey) {
+  function jobKeyFor(context) {
     return `${context.videoId}|${generation}|${context.selectedTrackId}|` +
-      `${targetLanguage}|${recoveryKey}`;
+      `${targetLanguage}|${targetGeneration}`;
+  }
+
+  function recoveryJobKeyFor(context, recoveryKey = context.recoveryKey) {
+    return `${jobKeyFor(context)}|recovery:${recoveryKey}`;
   }
 
   function currentJobStillOwns(controller, expectedVideoId,
-    expectedGeneration) {
-    return !disposed && activeController === controller &&
-      !controller.signal.aborted &&
-      videoId === expectedVideoId && generation === expectedGeneration;
+    expectedGeneration, expectedAdEpoch, expectedPlayerIdentity) {
+    if (disposed || activeController !== controller ||
+      controller.signal.aborted || videoId !== expectedVideoId ||
+      generation !== expectedGeneration) {
+      return false;
+    }
+    try {
+      jobContext(expectedVideoId, expectedGeneration, expectedAdEpoch,
+        expectedPlayerIdentity, controller.signal);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  async function loadJob(context, controller, jobKey) {
+  async function loadJob(context, controller, jobKey,
+    isTargetRecovery = false) {
     const expectedVideoId = context.videoId;
     const expectedGeneration = generation;
+    const expectedAdEpoch = adEpoch;
+    const expectedPlayerIdentity = context.playerIdentity;
+    const expectedTargetGeneration = targetGeneration;
+    const expectedTargetLanguage = targetLanguage;
     const sourceTrack = context.tracks.find((track) =>
       track.id === context.selectedTrackId);
     if (!sourceTrack) {
@@ -766,6 +1164,8 @@
         const cues = await fetchTrack(
           expectedVideoId,
           expectedGeneration,
+          expectedAdEpoch,
+          expectedPlayerIdentity,
           sourceTrack.id,
           "",
           controller.signal,
@@ -773,7 +1173,8 @@
           useRecoveryPot
         );
         if (!currentJobStillOwns(
-          controller, expectedVideoId, expectedGeneration)) {
+          controller, expectedVideoId, expectedGeneration,
+          expectedAdEpoch, expectedPlayerIdentity)) {
           return;
         }
         sourceCues = cues;
@@ -783,7 +1184,8 @@
         postState(true);
       } catch (error) {
         if (!currentJobStillOwns(
-          controller, expectedVideoId, expectedGeneration)) {
+          controller, expectedVideoId, expectedGeneration,
+          expectedAdEpoch, expectedPlayerIdentity)) {
           return;
         }
         sourceStatus = "error";
@@ -791,7 +1193,7 @@
         errorCode = String(error?.code || "FETCH_FAILED");
         sourceErrorCode = errorCode;
         postState(true);
-        completedJobKey = jobKeyFor(
+        completedJobKey = recoveryJobKeyFor(
           context, String(error?.recoveryKey || context.recoveryKey)
         );
         return;
@@ -801,21 +1203,35 @@
       postState(true);
     }
 
+    if (targetGeneration !== expectedTargetGeneration) {
+      targetCues = [];
+      targetStatus = "idle";
+      errorCode = "";
+      completedJobKey = "";
+      postState(true);
+      return;
+    }
+
     targetStatus = "loading";
     errorCode = "";
     postState(true);
     const humanTarget = context.tracks.find((track) =>
       track.id !== sourceTrack.id && !track.isAsr &&
-      sameLanguage(track.language, targetLanguage));
+      sameLanguage(track.language, expectedTargetLanguage));
     let targetError = null;
     if (humanTarget) {
       try {
         targetCues = await fetchTrack(
           expectedVideoId,
           expectedGeneration,
+          expectedAdEpoch,
+          expectedPlayerIdentity,
           humanTarget.id,
           "",
-          controller.signal
+          controller.signal,
+          "target",
+          false,
+          1
         );
       } catch (error) {
         targetError = error;
@@ -826,9 +1242,14 @@
         targetCues = await fetchTrack(
           expectedVideoId,
           expectedGeneration,
+          expectedAdEpoch,
+          expectedPlayerIdentity,
           sourceTrack.id,
-          targetLanguage,
-          controller.signal
+          expectedTargetLanguage,
+          controller.signal,
+          "target",
+          false,
+          humanTarget ? 2 : 3
         );
         targetError = null;
       } catch (error) {
@@ -836,40 +1257,104 @@
       }
     }
     if (!currentJobStillOwns(
-      controller, expectedVideoId, expectedGeneration)) {
+      controller, expectedVideoId, expectedGeneration,
+      expectedAdEpoch, expectedPlayerIdentity) ||
+      targetGeneration !== expectedTargetGeneration) {
       return;
     }
-    if (targetCues.length) {
-      targetStatus = "ready";
-      errorCode = "";
-    } else {
-      targetStatus = "error";
-      errorCode = String(targetError?.code || "TARGET_UNAVAILABLE");
+    let finalContext = null;
+    try {
+      finalContext = jobContext(
+        expectedVideoId,
+        expectedGeneration,
+        expectedAdEpoch,
+        expectedPlayerIdentity,
+        controller.signal
+      );
+    } catch {
+      return;
     }
-    const finalContext = currentContext();
-    completedJobKey = finalContext &&
+    const finalNormalJobKey = finalContext &&
       finalContext.videoId === expectedVideoId &&
       finalContext.selectedTrackId === context.selectedTrackId ?
       jobKeyFor(finalContext) : jobKey;
+    if (targetCues.length) {
+      targetStatus = "ready";
+      errorCode = "";
+      completedJobKey = finalNormalJobKey;
+      clearTargetRecovery();
+    } else if (scheduleTargetRecovery(
+      finalNormalJobKey,
+      targetError,
+      {
+        videoId: expectedVideoId,
+        generation: expectedGeneration,
+        targetGeneration: expectedTargetGeneration,
+        targetLanguage: expectedTargetLanguage
+      }
+    )) {
+      targetStatus = "loading";
+      errorCode = "TARGET_RETRY_PENDING";
+    } else {
+      targetStatus = "error";
+      errorCode = String(targetError?.code || "TARGET_UNAVAILABLE");
+      completedJobKey = isTargetRecovery ? finalNormalJobKey :
+        recoveryJobKeyFor(
+          finalContext || context,
+          String(targetError?.recoveryKey ||
+            finalContext?.recoveryKey || context.recoveryKey)
+        );
+    }
     postState(true);
   }
 
   function startJob(context) {
-    if (disposed || !pageReady) {
+    if (disposed || !pageReady || adBlocked ||
+      playbackState !== "main-ready") {
       return;
     }
     const jobKey = jobKeyFor(context);
+    if (targetRecoveryKey && targetRecoveryKey !== jobKey &&
+      (targetRecoveryTimer || targetRecoveryDue ||
+        targetRecoveryRunningKey)) {
+      clearTargetRecovery();
+    }
+    const isTargetRecovery = targetRecoveryDue &&
+      targetRecoveryKey === jobKey;
     if (activeController && activeJobKey === jobKey) {
       return;
     }
-    if (completedJobKey === jobKey) {
+    if (activeController && sourceStatus === "loading") {
+      return;
+    }
+    if (targetRecoveryTimer && targetRecoveryKey === jobKey) {
+      return;
+    }
+    if (!isTargetRecovery && (completedJobKey === jobKey ||
+      completedJobKey === recoveryJobKeyFor(context))) {
       return;
     }
     abortActiveRequest();
     const controller = new AbortController();
     activeController = controller;
     activeJobKey = jobKey;
-    loadJob(context, controller, jobKey).finally(() => {
+    if (isTargetRecovery) {
+      targetRecoveryDue = false;
+      targetRecoveryRunningKey = jobKey;
+    }
+    loadJob(context, controller, jobKey, isTargetRecovery).finally(() => {
+      if (isTargetRecovery && targetRecoveryRunningKey === jobKey) {
+        if (controller.signal.aborted &&
+          targetRecoveryUsedKey === jobKey &&
+          targetRecoveryKey === jobKey) {
+          targetRecoveryDue = true;
+          targetStatus = "loading";
+          errorCode = "TARGET_RETRY_PENDING";
+          completedJobKey = jobKey;
+          postState(true);
+        }
+        targetRecoveryRunningKey = "";
+      }
       if (activeController === controller) {
         activeController = null;
         activeJobKey = "";
@@ -882,16 +1367,19 @@
       return;
     }
     pollCount += 1;
-    const context = currentContext();
-    if (!context) {
+    const nextUrlVideoId = watchVideoId();
+    if (nextUrlVideoId !== videoId) {
+      resetForVideo(nextUrlVideoId);
+    }
+    if (!nextUrlVideoId) {
       postState();
       return;
     }
-    if (context.videoId !== videoId) {
-      resetForVideo(context.videoId);
+    const snapshot = readPlayerSnapshot();
+    const context = advanceMainState(snapshot);
+    if (!context) {
+      return;
     }
-    tracks = context.tracks;
-    selectedTrackId = context.selectedTrackId;
     postState();
     if (selectedTrackId) {
       startJob(context);
@@ -911,7 +1399,9 @@
     }
     if (message.sourceTrackId && tracks.some((track) =>
       track.id === message.sourceTrackId)) {
+      clearTargetRecovery();
       requestedSourceTrackId = String(message.sourceTrackId);
+      targetGeneration += 1;
       selectedTrackId = requestedSourceTrackId;
       sourceCues = [];
       targetCues = [];
@@ -929,18 +1419,26 @@
       httpStatus = 0;
       requestDurationMs = 0;
       lastSourceBaseUrlFingerprint = "";
+      playbackState = "main-waiting";
+      confirmedContextKey = "";
+      confirmedPlayerIdentity = 0;
+      resetStability();
       abortActiveRequest();
       postState(true);
     }
     if (/^[a-z]{2,3}(?:-[A-Za-z]{2,8})?$/.test(
       String(message.targetLanguage || "")) &&
       message.targetLanguage !== targetLanguage) {
+      clearTargetRecovery();
       targetLanguage = String(message.targetLanguage);
+      targetGeneration += 1;
       targetCues = [];
       targetStatus = "idle";
       errorCode = "";
       completedJobKey = "";
-      abortActiveRequest();
+      if (sourceStatus !== "loading") {
+        abortActiveRequest();
+      }
       postState(true);
     }
     poll();
@@ -956,9 +1454,12 @@
       window.clearInterval(interval);
       interval = 0;
     }
+    clearTargetRecovery();
     abortActiveRequest();
     window.removeEventListener("message", onMessage);
     window.removeEventListener("pagehide", onPageHide);
+    document.removeEventListener("yt-navigate-start", poll);
+    document.removeEventListener("yt-navigate-finish", poll);
     potVideoId = "";
     potValue = "";
     tracks = [];
@@ -982,6 +1483,8 @@
   });
   window.addEventListener("message", onMessage);
   window.addEventListener("pagehide", onPageHide, { once: true });
+  document.addEventListener("yt-navigate-start", poll);
+  document.addEventListener("yt-navigate-finish", poll);
   pageReady = true;
   postReady();
   interval = window.setInterval(poll, 500);

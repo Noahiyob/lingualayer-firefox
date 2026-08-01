@@ -27,6 +27,13 @@
     return 0;
   }
 
+  function isWholeTextPrefix(prefix, text) {
+    const normalizedPrefix = cleanText(prefix).toLocaleLowerCase();
+    const normalizedText = cleanText(text).toLocaleLowerCase();
+    return Boolean(normalizedPrefix) && (normalizedText === normalizedPrefix ||
+      normalizedText.startsWith(`${normalizedPrefix} `));
+  }
+
   function progressiveText(left, right) {
     const a = cleanText(left);
     const b = cleanText(right);
@@ -35,10 +42,10 @@
     if (!a) {
       return b;
     }
-    if (!b || lowerA === lowerB || lowerA.includes(lowerB)) {
+    if (!b || lowerA === lowerB || isWholeTextPrefix(b, a)) {
       return a;
     }
-    if (lowerB.includes(lowerA)) {
+    if (isWholeTextPrefix(a, b)) {
       return b;
     }
     const overlap = overlapWords(a, b);
@@ -197,10 +204,10 @@
     }
     const lowerA = a.toLocaleLowerCase();
     const lowerB = b.toLocaleLowerCase();
-    if (lowerA === lowerB || lowerA.includes(lowerB)) {
+    if (lowerA === lowerB || isWholeTextPrefix(b, a)) {
       return a;
     }
-    if (lowerB.includes(lowerA)) {
+    if (isWholeTextPrefix(a, b)) {
       return b;
     }
     const overlap = overlapWords(a, b);

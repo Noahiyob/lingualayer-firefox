@@ -39,6 +39,12 @@ vm.runInContext(
 );
 const storage = storageContext.LLMinimalStorage;
 
+test("target recovery uses a nonterminal user-facing status", () => {
+  assert.equal(uiLogic.captionStatusText(
+    "ready", "loading", "TARGET_RETRY_PENDING"
+  ), "Original bereit, \u00DCbersetzung wird sp\u00E4ter erneut versucht");
+});
+
 test("minimal JSON3 parser reads manual caption events", () => {
   const cues = parser.parseJson3({
     events: [
@@ -86,6 +92,35 @@ test("minimal JSON3 parser merges progressive ASR fragments", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(cues)), [
     { index: 0, startMs: 0, endMs: 2100, text: "hello world again" }
   ]);
+});
+
+test("text merging never drops arbitrary contained fragments", () => {
+  const display = parser.createDisplayCues([
+    { startMs: 0, endMs: 500, text: "I" },
+    { startMs: 550, endMs: 1500, text: "This is a test" },
+    { startMs: 1600, endMs: 2000, text: "a" },
+    { startMs: 2050, endMs: 2900, text: "have time." }
+  ], []);
+  assert.equal(display[0].text, "I This is a test a have time.");
+
+  const asr = parser.parseJson3({
+    events: [
+      {
+        tStartMs: 0,
+        dDurationMs: 900,
+        segs: [{ utf8: "I", acAsrConf: 0.9 }]
+      },
+      {
+        tStartMs: 100,
+        dDurationMs: 1000,
+        segs: [{ utf8: "This is a test", acAsrConf: 0.9 }]
+      }
+    ]
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(asr.map((cue) => cue.text))),
+    ["I", "This is a test"]
+  );
 });
 
 test("minimal stale rule rejects old video generations", () => {

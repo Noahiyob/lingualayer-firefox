@@ -54,6 +54,29 @@
     return `${current} ${next}`;
   }
 
+  function captionStatusText(sourceStatus, targetStatus, errorCode) {
+    if (sourceStatus === "loading") {
+      return "Original wird geladen";
+    }
+    if (sourceStatus === "error") {
+      return `Original: ${errorCode || "Fehler"}`;
+    }
+    if (sourceStatus === "ready" && targetStatus === "loading" &&
+      errorCode === "TARGET_RETRY_PENDING") {
+      return "Original bereit, \u00DCbersetzung wird sp\u00E4ter erneut versucht";
+    }
+    if (sourceStatus === "ready" && targetStatus === "loading") {
+      return "Original bereit, \u00DCbersetzung wird geladen";
+    }
+    if (sourceStatus === "ready" && targetStatus === "error") {
+      return `Original bereit, \u00DCbersetzung: ${errorCode || "Fehler"}`;
+    }
+    if (sourceStatus === "ready" && targetStatus === "ready") {
+      return "Original und \u00DCbersetzung bereit";
+    }
+    return "Warte auf Untertitel";
+  }
+
   function intervalGap(left, right) {
     if (left.endMs < right.startMs) {
       return right.startMs - left.endMs;
@@ -1012,20 +1035,9 @@
     }
 
     function setStatus(sourceStatus, targetStatus, errorCode) {
-      if (sourceStatus === "loading") {
-        status.textContent = "Original wird geladen";
-      } else if (sourceStatus === "error") {
-        status.textContent = `Original: ${errorCode || "Fehler"}`;
-      } else if (sourceStatus === "ready" && targetStatus === "loading") {
-        status.textContent = "Original bereit, \u00DCbersetzung wird geladen";
-      } else if (sourceStatus === "ready" && targetStatus === "error") {
-        status.textContent =
-          `Original bereit, \u00DCbersetzung: ${errorCode || "Fehler"}`;
-      } else if (sourceStatus === "ready" && targetStatus === "ready") {
-        status.textContent = "Original und \u00DCbersetzung bereit";
-      } else {
-        status.textContent = "Warte auf Untertitel";
-      }
+      status.textContent = captionStatusText(
+        sourceStatus, targetStatus, errorCode
+      );
     }
 
     function setPreferences(value) {
@@ -1369,6 +1381,7 @@
   }
 
   scope.LLMinimalUI = {
+    captionStatusText,
     create,
     nativeCaptionsShouldBeHidden,
     pairDisplayCues,
