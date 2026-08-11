@@ -495,6 +495,7 @@
     let currentVideoId = "";
     let cueNodes = [];
     let activeIndex = -1;
+    let activeCueKey = "";
     let activeTab = "transcript";
     let currentCueMenu = null;
     let currentCaptionCue = null;
@@ -974,27 +975,35 @@
     }
 
     function setActive(index) {
-      if (index === activeIndex) {
+      const cue = displayCues[index];
+      const nextCueKey = cue ? JSON.stringify([
+        index, cue.startMs, cue.endMs, cue.sourceText
+      ]) : "";
+      if (index === activeIndex && nextCueKey === activeCueKey) {
         return;
       }
       if (activeIndex >= 0) {
         cueNodes[activeIndex]?.classList.remove("active");
       }
+      const cueChanged = nextCueKey !== activeCueKey;
       activeIndex = index;
+      activeCueKey = nextCueKey;
       const current = cueNodes[index];
       if (!current) {
         return;
       }
       current.classList.add("active");
-      if (activeTab !== "transcript") {
+      if (activeTab !== "transcript" || !cueChanged) {
         return;
       }
-      const top = current.offsetTop;
-      const bottom = top + current.offsetHeight;
-      if (top < transcript.scrollTop) {
-        transcript.scrollTop = top;
-      } else if (bottom > transcript.scrollTop + transcript.clientHeight) {
-        transcript.scrollTop = bottom - transcript.clientHeight;
+      const centeredTop = current.offsetTop + current.offsetHeight / 2 -
+        transcript.clientHeight * 0.475;
+      const maxScrollTop = Math.max(
+        0, transcript.scrollHeight - transcript.clientHeight
+      );
+      const targetTop = Math.min(maxScrollTop, Math.max(0, centeredTop));
+      if (Math.abs(targetTop - transcript.scrollTop) >= 1) {
+        transcript.scrollTo({ top: targetTop, behavior: "smooth" });
       }
     }
 
